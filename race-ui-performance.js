@@ -246,6 +246,242 @@
     });
   }
 
+  // Read-only MAP motion. Accepted timing anchors remain the only corrections;
+  // dead reckoning never creates a passage, lap, rank or reverse gate rule.
+  function mapAnchorFromStanding(standing, boundaries) {
+    const r = standing?.routeProgress;
+    let route = null;
+    if (r && Number.isInteger(r.gateIndex) && Number.isInteger(r.gateCount)
+        && r.gateCount > 0 && r.gateCount <= 50 && r.gateIndex >= 0 && r.gateIndex < r.gateCount
+        && Number.isFinite(r.courseProgress) && r.courseProgress >= 0 && r.courseProgress < 1
+        && Number.isFinite(r.nextCourseProgress) && r.nextCourseProgress > r.courseProgress && r.nextCourseProgress <= 1
+        && Number.isInteger(r.raceTimeMs) && r.raceTimeMs >= 0) {
+      route = { key: `route:${r.gateIndex}:${r.raceTimeMs}`, id: r.gateId || `route-${r.gateIndex}`,
+        progress: r.courseProgress, next: r.nextCourseProgress, raceMs: r.raceTimeMs };
+    }
+    const i = standing?.lastMarkerIndex;
+    if (Number.isInteger(i) && Array.isArray(boundaries) && i >= 0 && i + 1 < boundaries.length
+        && Number.isInteger(standing.lastMarkerRaceMs) && standing.lastMarkerRaceMs >= 0) {
+      if (route && route.raceMs >= standing.lastMarkerRaceMs) return route;
+      return { key: `public:${i}:${standing.lastMarkerRaceMs}`, id: `public-${i}`,
+        progress: boundaries[i], next: boundaries[i + 1], raceMs: standing.lastMarkerRaceMs };
+    }
+    return route;
+  }
+
+  // Presentation-only effective RPM. Raw ESC values, timing and PIT never use
+  // this filter. Neutral can report zero while a real car is still coasting.
+  class RpmCoastSpeed {
+    constructor({zeroHoldMs=800,zeroDecayMs=700,zeroStopMs=3000,
+      riseMs=180,fallMs=250,missingHoldMs=250,missingDecayMs=500,missingStopMs=1500}={}) {
+      const options={zeroHoldMs,zeroDecayMs,zeroStopMs,riseMs,fallMs,missingHoldMs,missingDecayMs,missingStopMs};
+      if(Object.values(options).some(v=>!Number.isFinite(v)||v<=0)
+        ||zeroStopMs<=zeroHoldMs||missingStopMs<=missingHoldMs)throw new RangeError('Invalid MAP coasting settings');
+      Object.assign(this,options);this.reset();
+    }
+    reset(){this.runId=null;this.boot=null;this.at=null;this.effectiveRpm=0;this.zeroAt=null;this.coastRpm=0;this.missingAt=null;this.missingRpm=0;}
+    sample({runId,nowMs,reading=null}) {
+      if(!runId||!Number.isFinite(nowMs)){this.reset();return {effectiveRpm:0,source:'unknown'};}
+      const good=reading&&Number.isInteger(reading.rpm)&&reading.rpm>=0&&reading.rpm<=2000000
+        &&typeof reading.boot==='string'&&reading.boot&&Number.isFinite(reading.atMs)
+        &&reading.atMs<=nowMs&&Number.isFinite(reading.validUntilMs)&&nowMs<=reading.validUntilMs;
+      if(this.runId!==runId||(this.at!==null&&nowMs<this.at)||(good&&this.boot&&reading.boot!==this.boot))this.reset();
+      const step=this.at===null?0:Math.max(0,nowMs-this.at);
+      // An inactive/hidden tab does not integrate a long unseen interval.
+      const dt=Math.min(200,step);this.at=nowMs;this.runId=runId;
+      let target=0,source;
+      if(good){
+        this.boot=reading.boot;this.missingAt=null;
+        if(reading.rpm>0){this.zeroAt=null;target=reading.rpm;source='rpm';}
+        else {
+          if(this.zeroAt===null){this.zeroAt=reading.atMs;this.coastRpm=this.effectiveRpm;}
+          const age=Math.max(0,nowMs-this.zeroAt);
+          target=age<this.zeroStopMs?this.coastRpm*Math.exp(-Math.max(0,age-this.zeroHoldMs)/this.zeroDecayMs):0;
+          source=age<this.zeroHoldMs?'coast-grace':age<this.zeroStopMs?'coast-decay':'held-after-zero';
+        }
+      }else{
+        if(this.missingAt===null){this.missingAt=nowMs;this.missingRpm=this.effectiveRpm;}
+        // Missing data is observable as unknown, never a fresh zero RPM.
+        const age=nowMs-this.missingAt;
+        target=age<this.missingStopMs?this.missingRpm*Math.exp(-Math.max(0,age-this.missingHoldMs)/this.missingDecayMs):0;
+        source='telemetry-unknown';
+      }
+      const tau=target>this.effectiveRpm?this.riseMs:this.fallMs;
+      this.effectiveRpm+=(target-this.effectiveRpm)*(1-Math.exp(-dt/tau));
+      if(target===0&&this.effectiveRpm<5)this.effectiveRpm=0;
+      return {effectiveRpm:this.effectiveRpm,source,rpm:good?reading.rpm:null,estimated:true};
+    }
+  }
+
+  function mapRpmSample(stream,nowMs){
+    const p=stream?.state;
+    if(stream?.stale!==false||p?.q?.ok!==true||!Number.isFinite(p.q.age)||p.q.age<0
+      ||!Number.isInteger(p.esc?.rpm)||p.esc.rpm<0||p.esc.rpm>2000000||typeof p.boot!=='string'||!p.boot
+      ||!Number.isFinite(stream.lastStateAt)||stream.lastStateAt>nowMs
+      ||!Number.isFinite(stream.staleThresholdMs)||stream.staleThresholdMs<=0)return null;
+    const until=stream.lastStateAt+Math.min(500,stream.staleThresholdMs)-p.q.age;
+    return nowMs<=until?{rpm:p.esc.rpm,boot:p.boot,atMs:stream.lastStateAt,validUntilMs:until}:null;
+  }
+
+  // Ease the final quarter of an accepted marker interval to its next marker.
+  // The raw prediction/RPM integral remains independent for speed calibration.
+  // Twice the remaining travel budget brings display velocity smoothly from
+  // its incoming rate to zero, without crossing an unconfirmed marker.
+  function approachMapMarker(predicted, anchorPhase, anchor) {
+    const next = anchor.next + (anchorPhase - anchor.progress);
+    const span = (anchor.next - anchor.progress) * .25;
+    const start = next - span;
+    if (predicted <= start) return { progress: predicted, approaching: false, holding: false };
+    if (predicted >= next + span) return { progress: next, approaching: false, holding: true };
+    const t = clamp((predicted - start) / (2 * span), 0, 1);
+    return { progress: Math.min(next, start + span * t * (2 - t)), approaching: true, holding: false };
+  }
+
+  class RouteMotionTracker {
+    constructor({ correctionMs = 360, maximumPredictionMs = 15000 } = {}) {
+      if (!Number.isFinite(correctionMs) || correctionMs < 0 || correctionMs > 3000
+          || !Number.isFinite(maximumPredictionMs) || maximumPredictionMs <= 0 || maximumPredictionMs > 60000) {
+        throw new RangeError('Invalid MAP motion limits');
+      }
+      this.correctionMs = correctionMs;
+      this.maximumPredictionMs = maximumPredictionMs;
+      this.cars = new Map();
+    }
+    clear() { this.cars.clear(); }
+    delete(carId) { this.cars.delete(carId); }
+    sample({ runId, carId, nowMs, raceElapsedMs, anchor, lapDurationMs, running, sourceFresh = true, rpm = null }) {
+      if (!runId || !carId || !Number.isFinite(nowMs)) { this.delete(carId); return null; }
+      let s = this.cars.get(carId);
+      if (s && (s.runId !== runId || nowMs < s.at)) { this.delete(carId); s = null; }
+      const filter = s?.rpmFilter ?? new RpmCoastSpeed();
+      const velocity = filter.sample({ runId, nowMs, reading: rpm });
+      const liveRpm = velocity.rpm !== null && velocity.rpm !== undefined;
+      const bootChanged = Boolean(s?.rpmBoot && liveRpm && s.rpmBoot !== rpm.boot);
+      if (s && bootChanged) {
+        s.rpmFactor = null; s.rpmComplete = false; s.rpmReference = null;
+      }
+      const rpmBoot = liveRpm ? rpm.boot : s?.rpmBoot;
+      // Before two accepted positions provide a scale, do not divide by the
+      // tiny first RPM seen during launch and magnify the whole acceleration.
+      const rpmReference = liveRpm && rpm.rpm > 0 && s?.rpmFactor == null
+        ? Math.max(s?.rpmReference ?? 0, rpm.rpm) : s?.rpmReference ?? null;
+      const valid = anchor && typeof anchor.key === 'string'
+        && Number.isFinite(anchor.progress) && anchor.progress >= 0 && anchor.progress < 1
+        && Number.isFinite(anchor.next) && anchor.next > anchor.progress && anchor.next <= 1
+        && Number.isInteger(anchor.raceMs) && anchor.raceMs >= 0;
+      const isNew = valid && (!s || anchor.raceMs > s.anchor.raceMs);
+      if (s) {
+        const dt = Math.max(0, nowMs - s.at);
+        if (!s.rpmBoot && rpmBoot) s.rpmComplete = false;
+        if (dt > 200 || !liveRpm || bootChanged) s.rpmComplete = false;
+        // Never catch up an unobserved outage when data resumes. A new anchor
+        // is required. Fresh heartbeat messages do not renew the anchor budget.
+        if (!sourceFresh) s.needsObservation = true;
+        if (running && s.running && sourceFresh && !s.needsObservation) {
+          const advance = Math.min(dt, Math.max(0, this.maximumPredictionMs - s.ageMs));
+          if (rpmBoot) {
+            // Display estimate only. Never integrate a hidden tab's whole gap.
+            const step = Math.min(advance, 200);
+            const factor = s.rpmFactor ?? (rpmReference ? s.rate / rpmReference : 0);
+            s.predicted += step * Math.min(1 / 3000, velocity.effectiveRpm * factor);
+            s.rpmIntegral += step * velocity.effectiveRpm;
+            s.rpmDuration += dt;
+          } else s.predicted += advance * s.rate;
+          s.ageMs += dt;
+        } else if (dt > 0) s.rpmComplete = false;
+        s.rpmFilter = filter; s.rpmBoot = rpmBoot; s.rpmReference = rpmReference;
+        s.velocity = velocity;
+        s.at = nowMs; s.running = running;
+      }
+      if (isNew && sourceFresh) {
+        let rate = s?.rate ?? (Number.isFinite(lapDurationMs) && lapDurationMs >= 3000 ? 1 / lapDurationMs : 0);
+        let rateSource = s?.rateSource || (rate ? 'lap-pace' : 'unknown');
+        let anchorPhase = anchor.progress;
+        if (s) {
+          let delta = anchor.progress - s.anchor.progress;
+          if (delta < -.65) delta += 1;
+          else if (delta > .65) delta -= 1;
+          anchorPhase = s.anchorPhase + delta;
+          const duration = anchor.raceMs - s.anchor.raceMs;
+          const measured = delta / duration;
+          // A repeated/backwards anchor may correct position, but alone does
+          // not prove stopped/reverse motion. Keep the previous forward pace.
+          // These bounds are UI pace limits, not physical vehicle guarantees.
+          if (duration >= 200 && duration <= 120000 && delta > .001
+              && delta <= .5 && Math.abs(measured) <= 1 / 3000) {
+            rate = rateSource === 'marker-interval' && Math.sign(rate) === Math.sign(measured)
+              ? .5 * rate + .5 * measured : measured;
+            rateSource = 'marker-interval';
+          }
+        }
+        let rpmFactor = s?.rpmFactor ?? null;
+        if (s?.rpmComplete && liveRpm && s.rpmIntegral > 0 && s.rpmDuration >= 200
+            && Math.abs(s.rpmDuration - (anchor.raceMs - s.anchor.raceMs)) <= 500) {
+          const delta = anchorPhase - s.anchorPhase;
+          if (delta > .001 && delta <= .5 && delta / s.rpmDuration <= 1 / 3000) {
+            rpmFactor = delta / s.rpmIntegral;
+          }
+        }
+        // Terminal currentLapMs may describe the completed lap; never extrapolate
+        // a newly accepted anchor while paused/finished from that clock.
+        const age = running && Number.isFinite(raceElapsedMs) ? Math.max(0, raceElapsedMs - anchor.raceMs) : 0;
+        // Current RPM cannot reconstruct the observation's transport delay.
+        const predicted = anchorPhase + (rpmBoot ? 0 : rate * Math.min(age, this.maximumPredictionMs));
+        // A fixed 360ms correction makes a large residual look like a teleport.
+        // Spread it over the distance / stable lap pace, with a 3s ceiling.
+        // Raw prediction and RPM calibration stay independent of this lag.
+        // Use the stable lap estimate here. A very short marker interval can
+        // inflate the newly learned RPM/rate; it must not accelerate its own
+        // correction and turn a large residual back into a fast jump.
+        const pace = Math.max(Number.isFinite(lapDurationMs) && lapDurationMs >= 3000
+          ? 1 / lapDurationMs : s?.rate || rate, 1 / 120000);
+        const correctionDurationMs = s && this.correctionMs > 0
+          ? Math.max(this.correctionMs, Math.min(3000, 1.5 * Math.abs(predicted - s.rendered) / pace))
+          : this.correctionMs;
+        s = { runId, anchor: { ...anchor }, anchorPhase, at: nowMs, ageMs: age, rate, rateSource,
+          rpmFilter: filter, velocity, rpmBoot, rpmReference, rpmFactor,
+          rpmIntegral: 0, rpmDuration: 0, rpmComplete: liveRpm,
+          running, needsObservation: age >= this.maximumPredictionMs,
+          predicted, rendered: s?.rendered ?? predicted, renderAt: s?.renderAt ?? nowMs,
+          // Display is a loop; align equivalent lap copies to avoid a nearly
+          // full-circle correction after a skipped or inconsistent observation.
+          displayOffset: s ? Math.round(s.rendered - predicted) : 0,
+          correctionAt: s ? nowMs : null, correctionDurationMs,
+          correctionFrom: s?.rendered ?? predicted };
+        this.cars.set(carId, s);
+      }
+      if (!s) return null;
+      const target = approachMapMarker(s.predicted, s.anchorPhase, s.anchor);
+      target.progress += s.displayOffset;
+      const renderDt = Math.min(200, Math.max(0, nowMs - s.renderAt));
+      s.renderAt = nowMs;
+      if (s.correctionAt !== null) {
+        const t = s.correctionDurationMs > 0 ? Math.min(1, (nowMs - s.correctionAt) / s.correctionDurationMs) : 1;
+        const blended = s.correctionFrom + (target.progress - s.correctionFrom) * (1 - (1 - t) ** 3);
+        const lapRate = Number.isFinite(lapDurationMs) && lapDurationMs >= 3000 ? 1 / lapDurationMs : s.rate;
+        // Even a very large or suspect accepted correction must not teleport.
+        // The blend aims for <=3s, but bounded display catch-up may take longer.
+        const step = renderDt * 2 * Math.max(lapRate, 1 / 120000);
+        s.rendered = s.correctionDurationMs > 0
+          ? s.rendered + clamp(blended - s.rendered, -step, step) : blended;
+        if (t >= 1 && Math.abs(s.rendered - target.progress) < 1e-9) s.correctionAt = null;
+      } else s.rendered = target.progress;
+      const state = !sourceFresh || s.needsObservation ? 'stale'
+        : !running ? 'paused' : s.ageMs >= this.maximumPredictionMs ? 'awaiting-observation'
+        : s.rpmBoot && s.velocity.source === 'telemetry-unknown' ? 'rpm-unavailable'
+        : target.holding ? 'holding-checkpoint' : 'projected';
+      return { courseProgress: ((s.rendered % 1) + 1) % 1, unwrappedProgress: s.rendered,
+        anchorProgress: s.anchor.progress, anchorId: s.anchor.id, anchorKey: s.anchor.key,
+        approachingMarker: target.approaching,
+        state, rateSource: s.rateSource,
+        speedSource: s.rpmBoot ? s.velocity.source : 'pace',
+        rpmCalibrated: s.rpmFactor !== null, effectiveRpm: s.rpmBoot ? s.velocity.effectiveRpm : null,
+        ageMs: s.ageMs, correcting: s.correctionAt !== null,
+        correctionDurationMs: s.correctionDurationMs,
+        markerConfirmed: true, routeConfirmed: s.anchor.key.startsWith('route:') };
+    }
+  }
+
   return Object.freeze({
     DEFAULT_MAXIMUM_CARS,
     createDurationSampler,
@@ -257,5 +493,9 @@
     normalizeFixtureCarCount,
     normalizeSnapshotRate,
     pointAtProgress,
+    mapAnchorFromStanding,
+    RouteMotionTracker,
+    RpmCoastSpeed,
+    mapRpmSample,
   });
 }));

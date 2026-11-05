@@ -12,7 +12,8 @@
   // M5 textual UART telemetry remains capped at 256 bytes. Momo-normalized
   // binary motion state may include the temporary IMU fusion shadow tuple.
   const LEGACY_MAX_WIRE_BYTES = 256;
-  const MAX_WIRE_BYTES = 384;
+  const FUSION_MAX_WIRE_BYTES = 384;
+  const MAX_WIRE_BYTES = 512;
   const UINT32_MAX_VALUE = 0xffffffff;
   const UINT32_HALF = 0x80000000;
   const UNIT_NORM_MIN = 0.98;
@@ -209,8 +210,8 @@
       }
       const motionFields = Object.keys(payload.m);
       const qualityFields = Object.keys(payload.q);
-      if (motionFields.some((field) => !['a', 'l', 'y'].includes(field))
-          || qualityFields.some((field) => !['p', 'c', 'f'].includes(field))) {
+      if (motionFields.some((field) => !['a', 'l', 'y', 'yc'].includes(field))
+          || qualityFields.some((field) => !['p', 'c', 'f', 'a'].includes(field))) {
         return 'compact_motion_fields';
       }
       if (!isVector(payload.m.a, 3, -1000, 1000)) {
@@ -222,6 +223,24 @@
       const hasFusionCapability = payload.q.f.includes('imu_fusion_v1');
       const hasFusedAcceleration = hasOwn(payload.m, 'l');
       const hasCalibration = hasOwn(payload.q, 'c');
+      const hasAcquisition = payload.q.f.includes('imu_acquisition_v1');
+      const hasAcquisitionTuple = hasOwn(payload.q, 'a');
+      const hasCorrectedYaw = hasOwn(payload.m, 'yc');
+      if (hasAcquisition) {
+        const a = payload.q.a;
+        if (!hasFusionCapability || !Array.isArray(a) || a.length !== 3
+            || !isIntegerInRange(a[0], 0, UINT32_MAX_VALUE)
+            || !Number.isSafeInteger(a[1]) || a[1] <= 0 || a[1] > payload.t_us
+            || !isIntegerInRange(a[2], 0, 65535)
+            || (a[2] !== 65535 && a[2] * 1000 < payload.t_us - a[1])
+            || hasFusedAcceleration !== hasCorrectedYaw
+            || (hasCorrectedYaw && (a[2] > 100
+                || !isNumberInRange(payload.m.yc, -32.768, 32.767)))) {
+          return 'compact_acquisition_state';
+        }
+      } else if (hasAcquisitionTuple || hasCorrectedYaw) {
+        return 'compact_acquisition_capability';
+      }
       if (!hasFusionCapability) {
         return hasFusedAcceleration || hasCalibration
           ? 'compact_fusion_capability'
@@ -296,7 +315,8 @@
     if (typeof message !== 'string' || !message.startsWith(TELEMETRY_PREFIX)) {
       return { status: 'not_telemetry' };
     }
-    if (getUtf8ByteLength(message) > MAX_WIRE_BYTES) {
+    const wireBytes = getUtf8ByteLength(message);
+    if (wireBytes > MAX_WIRE_BYTES) {
       return { status: 'invalid', reason: 'size' };
     }
 
@@ -328,7 +348,11 @@
     if (bodyError) {
       return { status: 'invalid', reason: bodyError };
     }
-    if (getUtf8ByteLength(message) > LEGACY_MAX_WIRE_BYTES
+    if (wireBytes > FUSION_MAX_WIRE_BYTES
+        && !(isExtendedFusionState(payload) && payload.q.f.includes('imu_acquisition_v1'))) {
+      return { status: 'invalid', reason: 'size' };
+    }
+    if (wireBytes > LEGACY_MAX_WIRE_BYTES
         && !isExtendedFusionState(payload)) {
       return { status: 'invalid', reason: 'size' };
     }
@@ -447,6 +471,14 @@
     }
     const [forwardMps2, lateralMps2, verticalMps2] = payload.m.l;
     return { forwardMps2, lateralMps2, verticalMps2 };
+  }
+
+  function getGmeterReading(snapshot) {
+    if (!snapshot) return { state: 'waiting' };
+    if (snapshot.stale) return { state: 'stale' };
+    const linear = snapshot.motionPlatformMotion;
+    if (!Number.isFinite(linear?.forwardMps2) || !Number.isFinite(linear?.lateralMps2)) return { state: 'uncalibrated' };
+    return { state: 'active', forwardG: linear.forwardMps2 / STANDARD_GRAVITY_MPS2, leftG: linear.lateralMps2 / STANDARD_GRAVITY_MPS2 };
   }
 
   function parseVehicleImpactEvent(value) {
@@ -978,6 +1010,7 @@
     classifySequence,
     deriveVehicleMotion,
     deriveMotionPlatformMotion,
+    getGmeterReading,
     encodeTelemetry,
     getStaleThresholdMs,
     parseTelemetryMessage,

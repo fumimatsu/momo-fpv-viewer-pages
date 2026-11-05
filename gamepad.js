@@ -50,6 +50,13 @@ const recentMs = 700;
 const axisChangeThreshold = 0.01;
 const buttonChangeThreshold = 0.05;
 const states = new Map();
+const inputSetRuntime = window.MomoInputSetRuntime.create({ pc: relayPilotTarget,
+  url: pageParams.get('ffbUrl') || 'ws://127.0.0.1:24725' });
+const inputSetSetup = window.MomoInputSetSetup.create({ runtime: inputSetRuntime, legacyMapping: () => mapping });
+const inputSetButton = document.createElement('button');
+inputSetButton.type = 'button'; inputSetButton.textContent = 'ハンドル＋ペダル校正（複数機器）';
+inputSetButton.addEventListener('click', () => inputSetSetup.open());
+resetCalibrationEl.before(inputSetButton);
 
 let lastSeen = 0;
 let selectedGamepadIndex = null;
@@ -506,7 +513,7 @@ function buildViewerUrl() {
   if (!targetDevice && !relayHost) {
     url.search = "";
   }
-  if (relayPilotTarget && pcInputClient?.state === 'ready') {
+  if (inputSetRuntime.active || (relayPilotTarget && pcInputClient?.state === 'ready')) {
     // Open Viewer saves first. Do not freeze PC calibration or a USB index into the next car URL.
     for (const target of [params, url.searchParams]) {
       for (const key of Array.from(target.keys())) {
@@ -515,6 +522,8 @@ function buildViewerUrl() {
     }
     params.set('ffbUrl', pageParams.get('ffbUrl') || mapping.ffbBridgeUrl || 'ws://127.0.0.1:24725');
   }
+  if (inputSetRuntime.active) params.set('inputSetVersion', '2');
+  else params.delete('inputSetVersion');
   url.hash = params.toString();
   return url.toString();
 }
@@ -1181,9 +1190,11 @@ copyMappingEl.addEventListener("click", async () => {
 });
 
 saveMappingEl.addEventListener("click", () => {
+  if (inputSetRuntime.active) { inputSetSetup.open(); return; }
   saveMapping();
 });
 openViewerEl.addEventListener('click', async event => {
+  if (inputSetRuntime.active) return; // The V2 wizard already saved the complete set; never write a V1 projection.
   if (!relayPilotTarget || !pcInputClient) return;
   event.preventDefault();
   if (await saveMapping()) window.location.assign(buildViewerUrl());

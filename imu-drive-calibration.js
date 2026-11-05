@@ -57,6 +57,11 @@
     const staleFloorMs = Math.max(250, Number(options.staleFloorMs) || 500);
     const staleCeilingMs = Math.max(staleFloorMs, Number(options.staleCeilingMs) || 2000);
     const stalePeriodMultiplier = Math.max(3, Number(options.stalePeriodMultiplier) || 6);
+    const recoveryHoldMs = Math.max(200, Number(options.recoveryHoldMs) || 200);
+    const recoveryMinSamples = Math.max(3, Number(options.recoveryMinSamples) || 3);
+    let lastReadySample = null;
+    let recovery = null;
+    let recoveryCount = 0;
 
     let current = {
       driveRequested: false,
@@ -79,6 +84,12 @@
         bootId: current.bootId,
         calibrationId: current.calibrationId,
         commandAttempts: current.commandAttempts,
+        recoveryAllowed: current.state === STATES.DEGRADED
+          && ['telemetry_stale', 'telemetry_recovering'].includes(current.reason),
+        recoveryPending: recovery !== null,
+        recoverySampleCount: recovery?.count || 0,
+        recoveryCount,
+        lastTelemetryAgeMs: current.lastTelemetryAtMs > 0 ? Math.max(0, now() - current.lastTelemetryAtMs) : null,
         driveAllowed: current.driveRequested
           && (current.state === STATES.READY || current.state === STATES.DEGRADED),
         imuEffectsEnabled: current.driveRequested && current.state === STATES.READY,
@@ -98,6 +109,7 @@
     }
 
     function degrade(reason) {
+      recovery = null;
       return transition({
         state: STATES.DEGRADED,
         reason: reason || 'unknown',
@@ -149,6 +161,8 @@
 
     function start(initialPayload = null, arrivalMs = now(), startOptions = {}) {
       if (current.driveRequested) return snapshot();
+      lastReadySample = recovery = null;
+      recoveryCount = 0;
       const atMs = now();
       if (startOptions.bypass === true) {
         return transition({
@@ -181,6 +195,8 @@
 
     function stop() {
       if (!current.driveRequested && current.state === STATES.IDLE) return snapshot();
+      lastReadySample = recovery = null;
+      recoveryCount = 0;
       return transition({
         driveRequested: false,
         state: STATES.IDLE,
@@ -195,14 +211,89 @@
       });
     }
 
+    function staleThresholdMs() {
+      return Math.min(staleCeilingMs, Math.max(staleFloorMs, (current.periodUs / 1000) * stalePeriodMultiplier));
+    }
+
+    // Keep calibration identity, never held acceleration. Recovery requires advancing source samples.
+    function freshSample(payload, arrivalMs, atMs) {
+      const linear = payload.m?.l;
+      if (!Array.isArray(linear) || linear.length !== 3
+          || !linear.every(v => Number.isFinite(v) && Math.abs(v) <= 1000)
+          || !payload.q.f.includes('flu_axes') || !Number.isFinite(payload.m?.y) || Math.abs(payload.m.y) > 1000
+          || !Number.isInteger(payload.seq) || payload.seq < 0 || payload.seq > 0xffffffff
+          || !Number.isSafeInteger(payload.t_us) || payload.t_us < 0
+          || !Number.isInteger(payload.q.p) || payload.q.p < 1000 || payload.q.p > 1000000
+          || !Number.isFinite(arrivalMs) || atMs < arrivalMs || atMs - arrivalMs > 100) return null;
+      let sequence = payload.seq, timeUs = payload.t_us, ageMs = atMs - arrivalMs;
+      if (payload.q.f.includes('imu_acquisition_v1')) {
+        const a = payload.q.a;
+        if (!Array.isArray(a) || a.length !== 3 || !Number.isInteger(a[0]) || a[0] < 0 || a[0] > 0xffffffff
+            || !Number.isSafeInteger(a[1]) || a[1] <= 0 || a[1] > payload.t_us
+            || !Number.isInteger(a[2]) || a[2] < 0 || a[2] > 100 || a[2] * 1000 < payload.t_us - a[1]
+            || !Number.isFinite(payload.m.yc) || payload.m.yc < -32.768 || payload.m.yc > 32.767) return null;
+        [sequence, timeUs] = a;
+        ageMs += a[2];
+      } else if (Object.prototype.hasOwnProperty.call(payload.q, 'a') || Object.prototype.hasOwnProperty.call(payload.m, 'yc')) return null;
+      return ageMs <= 100 ? { sequence, timeUs, atMs } : null;
+    }
+
+    function advances(sample, previous) {
+      if (!previous) return true;
+      const delta = (sample.sequence - previous.sequence + 0x100000000) % 0x100000000;
+      return delta > 0 && delta < 0x80000000 && sample.timeUs > previous.timeUs;
+    }
+
+    function resumeTelemetry(payload, arrivalMs) {
+      if (!snapshot().recoveryAllowed) return snapshot();
+      if (!isFusionPayload(payload)) return degrade('capability_lost');
+      if (payload.boot !== current.bootId) return degrade('boot_changed');
+      if (payload.q.c[0] !== 2 || payload.q.c[1] !== current.calibrationId || payload.q.c[2] !== 0)
+        return degrade('calibration_state_changed');
+      if (!Array.isArray(payload.m?.l) || payload.m.l.length !== 3
+          || !payload.m.l.every(v => Number.isFinite(v) && Math.abs(v) <= 1000)) return degrade('fused_value_missing');
+      const atMs = now();
+      const sample = freshSample(payload, arrivalMs, atMs);
+      current.lastTelemetryAtMs = arrivalMs;
+      current.periodUs = payload.q.p;
+      const maxGapMs = Math.max(100, Math.min(staleThresholdMs(), current.periodUs / 1000 * 3));
+      if (!sample || !advances(sample, lastReadySample)) {
+        if (recovery) return degrade('telemetry_stale');
+        return snapshot();
+      }
+      if (recovery && !advances(sample, recovery.last)) {
+        if (atMs - recovery.last.atMs > maxGapMs) return degrade('telemetry_stale');
+        return snapshot();
+      }
+      if (!recovery || atMs - recovery.last.atMs > maxGapMs || (sample.timeUs - recovery.last.timeUs) / 1000 > maxGapMs) {
+        recovery = { firstAtMs: atMs, last: sample, count: 1 };
+        return transition({ reason: 'telemetry_recovering' });
+      }
+      recovery.last = sample;
+      recovery.count += 1;
+      if (recovery.count >= recoveryMinSamples && atMs - recovery.firstAtMs >= recoveryHoldMs) {
+        lastReadySample = sample;
+        recovery = null;
+        recoveryCount += 1;
+        return transition({ state: STATES.READY, reason: 'telemetry_resumed' });
+      }
+      return snapshot();
+    }
+
     function ingest(payload, arrivalMs = now()) {
-      if (!current.driveRequested || current.state === STATES.IDLE || current.state === STATES.DEGRADED) {
+      if (!current.driveRequested || current.state === STATES.IDLE) {
         return snapshot();
       }
       if (!payload || payload.src !== IMU_SOURCE || payload.k !== 's') return snapshot();
+      if (current.state === STATES.DEGRADED) return resumeTelemetry(payload, arrivalMs);
       if (current.state === STATES.WAITING) return acceptInitialPayload(payload, arrivalMs);
       if (!isFusionPayload(payload)) return degrade('capability_lost');
       if (payload.boot !== current.bootId) return degrade('boot_changed');
+
+      if (current.state === STATES.READY && arrivalMs - current.lastTelemetryAtMs > staleThresholdMs()) {
+        degrade('telemetry_stale');
+        return resumeTelemetry(payload, arrivalMs);
+      }
 
       current.lastTelemetryAtMs = arrivalMs;
       current.periodUs = payload.q.p;
@@ -214,6 +305,7 @@
           if (!Array.isArray(payload.m?.l) || payload.m.l.length !== 3) {
             return degrade('fused_value_missing');
           }
+          lastReadySample = freshSample(payload, arrivalMs, now());
           return transition({ state: STATES.READY, reason: '', nextRetryAtMs: 0 });
         }
         return snapshot();
@@ -226,6 +318,8 @@
         if (!Array.isArray(payload.m?.l) || payload.m.l.length !== 3) {
           return degrade('fused_value_missing');
         }
+        const sample = freshSample(payload, arrivalMs, now());
+        if (sample && advances(sample, lastReadySample)) lastReadySample = sample;
       }
       return snapshot();
     }
@@ -242,12 +336,11 @@
         return snapshot();
       }
       if (current.state === STATES.READY) {
-        const staleMs = Math.min(
-          staleCeilingMs,
-          Math.max(staleFloorMs, (current.periodUs / 1000) * stalePeriodMultiplier),
-        );
+        const staleMs = staleThresholdMs();
         if (atMs - current.lastTelemetryAtMs > staleMs) return degrade('telemetry_stale');
       }
+      if (recovery && atMs - recovery.last.atMs > Math.max(100, Math.min(staleThresholdMs(), current.periodUs / 1000 * 3)))
+        return degrade('telemetry_stale');
       return snapshot();
     }
 

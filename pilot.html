@@ -21,7 +21,6 @@
       --osd-scale: 1;
       --drive-hud-bottom: 20px;
       --vehicle-resource-bottom: 132px;
-      --hud-surface: linear-gradient(112deg, rgba(1, 8, 12, 0.54), rgba(6, 18, 28, 0.32));
       color-scheme: dark;
       font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
       background: #050608;
@@ -1230,7 +1229,7 @@
     .race-battle,
     .race-history {
       border-color: rgba(151, 211, 230, 0.28);
-      background: var(--hud-surface);
+      background: linear-gradient(112deg, rgba(1, 8, 12, 0.2), rgba(6, 18, 28, 0.08));
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16), inset 0 1px rgba(255, 255, 255, 0.08);
       backdrop-filter: none;
     }
@@ -1348,7 +1347,8 @@
     .status-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 18px;
+      column-gap: 18px;
+      row-gap: 3px;
       align-items: baseline;
     }
 
@@ -1366,7 +1366,7 @@
 
     .status strong {
       display: inline-block;
-      min-width: 72px;
+      min-width: 0;
       color: #ffffff;
       font-weight: 700;
     }
@@ -1547,13 +1547,6 @@
       text-transform: uppercase;
     }
 
-    .drive-header {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr;
-      align-items: baseline;
-      gap: 10px;
-    }
-
     .drive-hud-title {
       color: #a9c5dd;
       padding: 0;
@@ -1588,55 +1581,28 @@
       color: #71879a;
     }
 
-    .drive-mode-cluster {
-      display: grid;
-      align-content: center;
-      justify-items: start;
-      gap: 2px;
-      min-width: 0;
-    }
-
-    .drive-imu-state {
-      color: #7f95a0;
-      font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
-      font-size: 9px;
-      font-weight: 700;
-      line-height: 1;
-      letter-spacing: 0.08em;
-      white-space: nowrap;
-    }
-
-    .drive-imu-state[data-state="calibrating"],
-    .drive-imu-state[data-state="waiting"] {
-      color: #ffd15d;
-    }
-
-    .drive-imu-state[data-state="ready"] {
-      color: #61ff9d;
-      text-shadow: 0 0 7px rgba(76, 255, 147, 0.56);
-    }
-
-    .drive-imu-state[data-state="degraded"] {
-      color: #ff9c5a;
-      text-shadow: 0 0 7px rgba(255, 116, 57, 0.5);
-    }
-
-    .drive-header-right {
-      text-align: right;
-    }
-
     .drive-gear-value {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
+      --gear-index: 0;
+      position: absolute;
+      top: 0;
+      left: calc(100% + 8px);
+      width: 60px;
+      height: 126px;
+      overflow: hidden;
+      contain: layout paint;
     }
 
-    .drive-header-center {
-      display: inline-flex;
+    .drive-gear-value:has([data-gear="2"].is-active) { --gear-index: 1; }
+    .drive-gear-value:has([data-gear="3"].is-active) { --gear-index: 2; }
+    .drive-gear-value:has([data-gear="4"].is-active) { --gear-index: 3; }
+    .drive-gear-value:has([data-gear="5"].is-active) { --gear-index: 4; }
+
+    .drive-gear-track {
+      display: flex;
+      flex-direction: column;
       align-items: center;
-      justify-content: center;
-      gap: 7px;
+      transform: translateY(calc(34px - var(--gear-index) * 34px));
+      transition: transform 160ms ease-out;
     }
 
     .ffb-preset-controls {
@@ -1688,24 +1654,52 @@
     .ffb-preset-button[aria-pressed="true"] i { opacity: 1; }
 
     .drive-gear-step {
+      position: relative;
       display: grid;
-      width: 22px;
-      height: 22px;
+      flex: 0 0 auto;
+      box-sizing: border-box;
+      width: 48px;
+      height: 34px;
       place-items: center;
-      border: 1px solid rgba(212, 230, 244, 0.55);
+      border: 1px solid transparent;
       border-radius: 2px;
-      color: rgba(220, 234, 246, 0.68);
+      color: rgba(220, 234, 246, 0.56);
       font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
-      font-size: 12px;
+      font-size: 16px;
       font-weight: 700;
       line-height: 1;
     }
 
+    .drive-gear-step[hidden] { display: none; }
+
     .drive-gear-step.is-active {
+      width: 60px;
+      height: 58px;
+      padding-top: 8px;
       border-color: #fbd64a;
-      background: rgba(215, 166, 18, 0.86);
-      color: #ffffff;
-      box-shadow: 0 0 8px rgba(251, 214, 74, 0.76);
+      border-bottom-width: 3px;
+      background: linear-gradient(160deg, rgba(215, 166, 18, 0.24), rgba(20, 17, 6, 0.2));
+      color: #fff2b3;
+      font-family: Impact, "Arial Narrow", sans-serif;
+      font-size: 44px;
+      box-shadow: inset 0 1px rgba(255, 255, 255, 0.16);
+    }
+
+    .drive-gear-step.is-active::before {
+      position: absolute;
+      top: 2px;
+      right: 0;
+      left: 0;
+      content: "GEAR";
+      color: #fbd64a;
+      font: 700 7px/1 ui-monospace, "Cascadia Mono", "Consolas", monospace;
+      letter-spacing: 0.12em;
+      text-align: center;
+      text-shadow: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .drive-gear-track { transition: none; }
     }
 
     .drive-gear-boost {
@@ -1721,9 +1715,14 @@
 
     .drive-gear-boost.is-active {
       border-color: #d9fbff;
-      background: #1aa8c4;
+      background: linear-gradient(160deg, rgba(26, 168, 196, 0.38), rgba(6, 20, 24, 0.2));
       color: #ffffff;
-      box-shadow: 0 0 12px rgba(71, 231, 255, 0.92);
+      box-shadow: 0 0 12px rgba(71, 231, 255, 0.5);
+    }
+
+    .drive-gear-boost.is-active::before {
+      content: "BOOST";
+      color: #b6f5ff;
     }
 
     .drive-state {
@@ -2233,6 +2232,7 @@
     }
 
     .vehicle-resource-hud[hidden] { display: none; }
+    .vehicle-resource-row[hidden], .rc-gear button[hidden] { display: none; }
 
     .vehicle-resource-hud::before {
       position: absolute;
@@ -2743,6 +2743,17 @@
       pointer-events: auto;
     }
 
+    .m5-audio-start {
+      pointer-events: auto;
+      color: #dffaff;
+      background: rgba(3, 10, 14, 0.88);
+      border-color: rgba(151, 224, 238, 0.5);
+    }
+
+    .m5-audio-start[hidden] {
+      display: none;
+    }
+
     .menu-trigger {
       position: relative;
       width: 46px;
@@ -2892,6 +2903,12 @@
     }
 
     .menu-sheet button:disabled { opacity: 0.45; }
+
+    #drivingModeStatus {
+      margin: 12px 0 0;
+      color: #b9c7cf;
+      font: 14px/1.5 "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+    }
 
     .menu-sheet :is(button, select, input):focus-visible {
       outline: 2px solid #56a8c2;
@@ -3798,7 +3815,7 @@
       overflow: hidden;
       border: 0;
       border-radius: 3px;
-      background: var(--hud-surface);
+      background: linear-gradient(112deg, rgba(1, 8, 12, 0.34), rgba(6, 18, 28, 0.12));
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16), inset 0 1px rgba(255, 255, 255, 0.06);
       clip-path: none;
       backdrop-filter: none;
@@ -3881,6 +3898,8 @@
       color: var(--race-map-car);
     }
 
+    .race-course-marker[data-state="stale"] circle,
+    .race-course-marker[data-state="awaiting-observation"] circle { stroke-dasharray: 4 3; opacity: .55; }
     .race-course-marker[data-color="green"] { --race-map-car: #8fe164; }
     .race-course-marker[data-color="yellow"] { --race-map-car: #f0c84e; }
     .race-course-marker[data-color="cyan"] { --race-map-car: #70d9ee; }
@@ -4077,10 +4096,12 @@
     .cockpit-cluster {
       position: fixed;
       z-index: 12;
-      bottom: calc(16px + env(safe-area-inset-bottom));
+      bottom: calc(3px + env(safe-area-inset-bottom));
+      /* Include the 24px buttons' 5px overhang below the 14px steering row, even when scaled. */
+      padding-bottom: 5px;
       left: 50%;
       display: grid;
-      gap: 5px;
+      gap: 13px;
       width: min(590px, calc(100vw - 32px));
       color: #f7fbff;
       pointer-events: none;
@@ -4122,6 +4143,18 @@
       box-shadow: inset 0 0 11px rgba(0, 0, 0, 0.52), 0 0 7px color-mix(in srgb, var(--resource-color) 18%, transparent);
       clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
     }
+
+    .cockpit-cluster .vehicle-resource-hud[data-resource-count="2"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 322px;
+    }
+
+    .cockpit-cluster .vehicle-resource-hud[data-resource-count="1"] {
+      grid-template-columns: minmax(0, 1fr);
+      width: 160px;
+    }
+
+    .cockpit-cluster .vehicle-resource-row[hidden] { display: none; }
 
     .cockpit-cluster .vehicle-resource-row + .vehicle-resource-row {
       border-left: 2px solid var(--resource-color);
@@ -4277,16 +4310,11 @@
       transform: none;
     }
 
-    .cockpit-cluster .drive-header {
-      width: 520px;
-      justify-self: center;
-    }
-
     .cockpit-cluster .drive-instruments {
       grid-template-columns: 1fr;
       justify-content: center;
       justify-items: center;
-      min-height: 150px;
+      min-height: 126px;
     }
 
     .cockpit-cluster .drive-metrics,
@@ -4295,15 +4323,15 @@
       display: block;
       grid-column: auto;
       width: 226px;
-      min-height: 150px;
-      height: 150px;
+      min-height: 126px;
+      height: 126px;
     }
 
     .drive-control-orbit {
       position: relative;
       display: grid;
       width: 226px;
-      height: 150px;
+      height: 126px;
       place-items: center;
     }
 
@@ -4318,7 +4346,7 @@
     .drive-control-orbit .drive-pedal {
       position: absolute;
       z-index: 3;
-      top: 18px;
+      top: 4px;
       display: grid;
       grid-template-rows: 96px auto;
       justify-items: center;
@@ -4402,6 +4430,28 @@
     .drive-control-orbit .drive-g-label.right { right: 5px; transform: translateY(-50%); }
     .drive-control-orbit .drive-g-scale { right: 5px; bottom: 4px; }
 
+    .drive-steering-row {
+      position: relative;
+      display: grid;
+      grid-template-columns: 100px 225px 100px;
+      grid-template-rows: 14px;
+      align-items: center;
+      gap: 8px;
+      height: 14px;
+      justify-self: center;
+    }
+
+    .drive-steering-row > button {
+      width: 100%;
+      min-width: 0;
+      min-height: 24px;
+      padding: 0 3px;
+      font-size: 10px;
+      letter-spacing: 0;
+      text-align: center;
+      pointer-events: auto;
+    }
+
     .cockpit-cluster .drive-steering {
       grid-template-columns: 23px 142px 50px;
       gap: 5px;
@@ -4445,6 +4495,8 @@
       right: calc(16px + env(safe-area-inset-right));
       bottom: calc(16px + env(safe-area-inset-bottom));
       display: grid;
+      grid-template-columns: 100px repeat(2, minmax(0, 1fr));
+      grid-template-rows: auto 23px 26px;
       gap: 6px;
       width: 320px;
       color: #f7fbff;
@@ -4457,7 +4509,12 @@
 
     .vehicle-status-cluster[hidden] { display: none; }
 
+    .vehicle-telemetry-readings { display: contents; }
+    .vehicle-telemetry-readings[hidden] { display: none; }
+
     .vehicle-speed-gauge {
+      grid-column: 1 / -1;
+      grid-row: 1;
       --speed-color: #4de5ff;
       position: relative;
       display: grid;
@@ -4524,10 +4581,7 @@
     }
 
     .vehicle-status-cluster .vehicle-vitals {
-      display: grid;
-      grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
-      width: 100%;
-      gap: 5px;
+      display: contents;
       font-family: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
       text-shadow: 0 1px 2px #000;
     }
@@ -4589,6 +4643,60 @@
       font-size: 7px;
       letter-spacing: 0;
       writing-mode: horizontal-tb;
+    }
+
+    .vehicle-status-cluster #vehicleVoltageVital {
+      grid-column: 1;
+      grid-row: 2 / 4;
+      box-sizing: border-box;
+      height: 55px;
+      min-height: 0;
+    }
+
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital) {
+      grid-row: 2;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      box-sizing: border-box;
+      height: 23px;
+      min-height: 0;
+      padding: 2px 4px;
+      animation: none;
+    }
+
+    #vehicleEscTempVital { grid-column: 2; }
+    #vehicleMotorTempVital { grid-column: 3; }
+
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital) .vehicle-vital-icon {
+      flex: 0 0 11px;
+      width: 11px;
+      height: 11px;
+    }
+
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital) .vehicle-vital-reading {
+      gap: 1px;
+      padding: 0;
+      white-space: nowrap;
+    }
+
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital) output { font-size: 14px; }
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital) .vehicle-vital-status { display: none; }
+
+    .vehicle-status-cluster :is(#vehicleEscTempVital, #vehicleMotorTempVital):is([data-state="warning"], [data-state="critical"])::after {
+      position: static;
+      display: grid;
+      place-items: center;
+      flex: 0 0 10px;
+      width: 10px;
+      height: 12px;
+      border-radius: 2px;
+      background: var(--vital-color);
+      box-shadow: none;
+      color: #12181c;
+      font: 800 10px/1 system-ui, sans-serif;
+      content: "!";
+      opacity: 1;
     }
 
     @media (max-width: 720px) {
@@ -4667,13 +4775,12 @@
         min-width: 84px;
       }
 
-      .cockpit-cluster .drive-header {
-        width: min(520px, calc(100vw - 20px));
-      }
-
       .cockpit-cluster .drive-steering {
         width: min(225px, calc(100vw - 54px));
       }
+
+      .drive-gear-value { left: calc(100% + 4px); width: 40px; }
+      .drive-gear-step { width: 40px; }
 
       .vehicle-status-cluster {
         right: calc(8px + env(safe-area-inset-right));
@@ -4683,6 +4790,184 @@
 
       .vehicle-speed-reading output {
         font-size: 56px;
+      }
+    }
+
+    .cockpit-status-row {
+      position: relative;
+      grid-column: 2 / -1;
+      grid-row: 3;
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 4px;
+      height: 26px;
+    }
+
+    .cockpit-status-item { --status-color: #92a5af; }
+    .cockpit-status-item[data-state="ready"] { --status-color: #67e7b5; }
+    .cockpit-status-item[data-state="waiting"],
+    .cockpit-status-item[data-state="warning"] { --status-color: #ffcf69; }
+    .cockpit-status-item[data-state="error"] { --status-color: #ff8791; }
+
+    .cockpit-status-item summary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      width: 56px;
+      height: 24px;
+      box-sizing: border-box;
+      border: 1px solid color-mix(in srgb, var(--status-color) 35%, transparent);
+      border-radius: 3px;
+      background: rgba(7, 17, 23, 0.7);
+      color: var(--status-color);
+      font: 700 10px/1 system-ui, sans-serif;
+      list-style: none;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    .cockpit-status-item summary::-webkit-details-marker { display: none; }
+    .cockpit-status-item summary:focus-visible { outline: 2px solid #e5faff; outline-offset: 2px; }
+    .cockpit-status-item svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+    .cockpit-status-symbol { width: 9px; text-align: center; }
+
+    .cockpit-status-detail {
+      position: absolute;
+      z-index: 20;
+      bottom: calc(100% + 8px);
+      right: 0;
+      width: min(340px, calc(100vw - 36px));
+      box-sizing: border-box;
+      margin: 0;
+      padding: 8px 10px;
+      border: 1px solid var(--status-color);
+      border-radius: 4px;
+      background: rgba(5, 14, 20, 0.97);
+      color: #e5f0f5;
+      font: 12px/1.5 system-ui, sans-serif;
+      overflow-wrap: anywhere;
+      text-align: left;
+      pointer-events: auto;
+    }
+
+    .localization-demo .race-summary,
+    .localization-demo .race-total-anchor,
+    .localization-demo .race-right-stack,
+    .localization-demo .race-sector-strip,
+    .localization-demo .race-map-gaps { display: none; }
+
+    .localization-demo .race-course-map { height: 240px; }
+
+    /* Keep the video visible; geometry is subdued, self marker stays opaque. */
+    .localization-demo .race-tactical-map {
+      background: rgba(2, 10, 15, 0.06);
+      box-shadow: none;
+    }
+    .localization-demo .race-battle-head {
+      opacity: .65;
+      border-bottom-color: rgba(132, 195, 218, .08);
+    }
+    .localization-demo .race-map-track-shadow { stroke: rgba(0, 0, 0, .16); }
+    .localization-demo .race-map-track-road { stroke: rgba(144, 174, 186, .12); }
+    .localization-demo .race-map-track-line { stroke: rgba(182, 216, 226, .85); }
+    .localization-demo .race-map-boundaries { opacity: .58; }
+    @media (min-width: 721px) and (max-width: 1100px) {
+      .drive-steering-row { grid-template-columns: 70px 170px 88px; }
+      .cockpit-cluster .drive-steering { grid-template-columns: 23px 92px 45px; width: 170px; }
+      .cockpit-cluster .drive-steering-value { min-width: 45px; }
+    }
+
+    /* Compact Pilot: portrait phones and short landscape viewports, independent of PC HUD scale. */
+    @media (max-width: 720px), (max-width: 1024px) and (max-height: 600px) {
+      body { --mobile-control-size: clamp(128px, 38vw, 168px); }
+
+      #remote_video {
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
+        object-fit: contain;
+      }
+
+      .race-left-stack,
+      .race-right-stack,
+      .race-tactical-map,
+      .race-total,
+      .rear-attention,
+      .race-milestone:is([data-kind="lap"], [data-kind="goal"], [data-kind="summary"]),
+      .cockpit-cluster,
+      .vehicle-status-cluster,
+      body.debug-osd .status { display: none; }
+
+      .top {
+        top: calc(8px + env(safe-area-inset-top));
+        right: calc(8px + env(safe-area-inset-right));
+        transform: none;
+      }
+
+      .hud {
+        inset: auto calc(12px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+      }
+
+      .panel {
+        --joystick-size: var(--mobile-control-size);
+        grid-template-columns: var(--joystick-size) minmax(0, 190px);
+        grid-template-areas: "joystick actions";
+        justify-content: space-between;
+        gap: 12px;
+        pointer-events: none;
+      }
+
+      body.drive-ui .control { display: grid; }
+      .control { opacity: 1; pointer-events: auto; }
+      body.gamepad-controls-active .control { pointer-events: none; }
+      .rc-joystick { background-color: rgba(1, 10, 14, 0.66); }
+
+      .rc-actions,
+      body.drive-ui .rc-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        pointer-events: auto;
+      }
+
+      .rc-gear {
+        grid-column: 1 / -1;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .rc-gear-label { display: none; }
+      .rc-gear button,
+      body.drive-ui .rc-gear button,
+      #btnReconnect,
+      #btnDrive {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        min-height: 44px;
+        padding: 0 6px;
+        font-size: 14px;
+        opacity: 1;
+        touch-action: manipulation;
+        background-color: rgba(6, 18, 26, 0.9);
+      }
+      body .rc-gear button[hidden] { display: none; }
+      #btnDrive:disabled { opacity: 0.5; }
+
+      .race-total-anchor { top: calc(42px + env(safe-area-inset-top)); transform: translateX(-50%); }
+      .race-total-anchor .race-start-signal { width: min(280px, calc(100vw - 132px)); gap: 6px; padding: 8px; }
+      .race-milestone { top: calc(80px + env(safe-area-inset-top)); width: calc(100vw - 32px); }
+      .menu-sheet { max-height: 100vh; max-height: 100dvh; padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
+      .menu-sheet button { min-height: 44px; }
+    }
+
+    @media (max-width: 720px) and (orientation: portrait) {
+      #remote_video {
+        /* Leave a dedicated touch-control area below the complete, uncropped picture. */
+        height: calc(100% - 216px - env(safe-area-inset-bottom));
+        height: calc(100dvh - 216px - env(safe-area-inset-bottom));
       }
     }
   </style>
@@ -4787,20 +5072,32 @@
             <div><span>Video</span> <strong id="videoState">waiting</strong></div>
           </div>
           <div class="status-row">
-            <div><span>FPS</span> <strong id="fpsState">0.0</strong></div>
-            <div><span>Delay</span> <strong id="latencyState">n/a</strong></div>
+            <div><span title="デコードされたフレーム数。撮影FPS・表示FPSとは異なります">Decode FPS</span> <strong id="fpsState">n/a</strong></div>
+            <div><span title="受信処理時間：最初のRTP受信からデコード完了。Bufferを含む。撮影→表示の総遅延ではありません">RxProc</span> <strong id="latencyState">n/a</strong></div>
           </div>
-          <div class="debug-only"><span>Render</span> <strong id="renderFpsState">0.0</strong></div>
-          <div class="debug-only"><span>Net</span> <strong id="netState">0kbps</strong></div>
-          <div class="debug-only"><span>Jitter</span> <strong id="jitterState">0ms</strong></div>
-          <div class="debug-only"><span>RTT</span> <strong id="rttState">n/a</strong></div>
+          <div class="debug-only"><div class="status-row">
+            <div><span title="画面へのフレーム通知FPS。背景タブはn/a。代替APIでは総数からdropを引いた推定">Present FPS</span> <strong id="renderFpsState">n/a</strong></div>
+            <div><span title="この接続の映像RTP受信量。再送を含む。Wi-Fi全体の帯域ではありません">Video RX</span> <strong id="netState">n/a</strong></div>
+          </div></div>
+          <div class="debug-only"><div class="status-row">
+            <div><span title="RTPパケット到着間隔の揺らぎ。遅延やFPSの変動とは異なります">RTP jitter</span> <strong id="jitterState">n/a</strong></div>
+            <div><span title="映像transportの選択中ICE経路の往復時間。Relay時はブラウザ↔Relay間">ICE RTT</span> <strong id="rttState">n/a</strong></div>
+          </div></div>
           <div class="debug-only"><span>DC RTT</span> <strong id="dcRttState">n/a</strong></div>
-          <div class="debug-only"><span>Dropped</span> <strong id="dropState">0</strong></div>
-          <div class="debug-only"><span>Uptime</span> <strong id="uptimeState">0s</strong></div>
+          <div class="debug-only"><span title="受信側で破棄されたフレーム数。窓は前回統計からの差分">Frame drop 窓 / 累計</span> <strong id="dropState">n/a</strong></div>
+          <div class="debug-only"><div class="status-row">
+            <div><span title="受信Buffer滞在時間の窓平均。RxProcへ加算しません">Buffer</span> <strong id="bufferState">n/a</strong></div>
+            <div><span title="純デコード時間の窓平均。未取得はn/a">Decode</span> <strong id="decodeTimeState">n/a</strong></div>
+          </div></div>
+          <div class="debug-only"><div class="status-row">
+            <div><span title="直近窓の欠落推定率。遅着回復時は0に丸めます">RTP loss 窓</span> <strong id="packetLossState">n/a</strong></div>
+            <div><span title="累計欠落推定パケット数。遅着回復で減少・負値になる場合があります">RTP lost 累計</span> <strong id="packetLostTotalState">n/a</strong></div>
+          </div></div>
+          <div class="debug-only"><span title="ICE接続からの経過時間。Piの起動時間ではありません">Link uptime</span> <strong id="uptimeState">n/a</strong></div>
           <div class="debug-only"><span>Retry</span> <strong id="retryState">none</strong></div>
           <div class="debug-only"><span>Last</span> <strong id="lastEventState">start</strong></div>
           <div class="debug-only"><span>Diag</span> <strong id="diagState">n/a</strong></div>
-          <div class="debug-only"><span>VideoAge</span> <strong id="videoAgeState">n/a</strong></div>
+          <div class="debug-only"><span title="最後にフレーム進行を観測してからの時間。撮影からの経過ではありません">Frame idle</span> <strong id="videoAgeState">n/a</strong></div>
           <div class="debug-only"><span>RC</span> <strong id="rcState">manual</strong></div>
           <div class="debug-only"><span>Telemetry</span> <strong id="telemetryState">n/a</strong></div>
           <div class="debug-only"><span>Motion</span> <strong id="motionState">waiting</strong></div>
@@ -4901,7 +5198,7 @@
         </div>
         <div>
           <span id="menuContext" class="menu-context">CAR -- / INPUT --</span>
-          <button id="btnMenuClose" type="button">Close</button>
+          <button id="btnMenuClose" type="button" title="FFB切替ボタンでも閉じられます">Close · FFBボタンでも閉じる</button>
         </div>
       </header>
 
@@ -4914,6 +5211,16 @@
             <button id="btnFlip" type="button">Camera Flip</button>
             <button id="btnMirror" type="button">Mirror</button>
           </div>
+        </section>
+
+        <section class="menu-section" aria-labelledby="menuDrivingModeTitle">
+          <div id="menuDrivingModeTitle" class="menu-section-title">走行モード</div>
+          <div class="menu-actions" role="group" aria-label="走行モード" aria-describedby="drivingModeStatus">
+            <button type="button" class="wide" data-driving-mode="kids" aria-pressed="false" disabled>キッズ · 1–2速</button>
+            <button type="button" class="wide" data-driving-mode="normal" aria-pressed="false" disabled>ノーマル · 1–3速＋ブースト</button>
+            <button type="button" class="wide" data-driving-mode="expert" aria-pressed="false" disabled>エキスパート · 1–5速</button>
+          </div>
+          <p id="drivingModeStatus" role="status">車両に接続すると選択できます。</p>
         </section>
 
         <section class="menu-section" aria-labelledby="menuAudioTitle">
@@ -4929,6 +5236,12 @@
             <button id="btnAudio" type="button">Video Audio</button>
             <button id="btnAudioFilter" type="button">Filter</button>
             <button id="btnM5Audio" class="wide" type="button" aria-pressed="false">M5 Audio</button>
+            <label class="menu-field wide" for="m5AudioGain">M5 Audio Gain
+              <select id="m5AudioGain">
+                <option value="1">×1</option><option value="2">×2 (+6 dB)</option>
+                <option value="4">×4 (+12 dB)</option><option value="8">×8 (+18 dB)</option>
+              </select>
+            </label>
             <span class="mic-control" aria-label="Microphone to car speaker">
               <button id="btnMic" type="button" aria-pressed="false">Mic</button>
               <span id="micMeter" class="mic-meter" data-level="0" aria-hidden="true">
@@ -4944,6 +5257,7 @@
           <div id="menuInputTitle" class="menu-section-title">Input</div>
           <div class="menu-actions">
             <button id="btnStartCalibration" class="wide primary-action" type="button">Guided Calibration</button>
+            <button id="btnInputSetCalibration" class="wide primary-action" type="button">ハンドル＋ペダル校正（複数機器）</button>
             <button id="btnInputSetup" class="wide" type="button">Advanced Input</button>
             <button id="btnSavePcInput" class="wide" type="button">現在の入力設定をPC共通に保存</button>
             <button id="btnDebug" class="wide" type="button">Debug</button>
@@ -4995,6 +5309,7 @@
   </div>
 
   <div class="top">
+    <button id="btnM5AudioStart" class="m5-audio-start" type="button" title="ブラウザーの音声開始を許可します。画面のタップやキー操作でも開始できます。" hidden>音声を開始</button>
     <div class="top-controls">
       <input id="endpoint" class="hidden-endpoint" type="text" autocomplete="off" spellcheck="false">
       <button id="btnMenu" class="menu-trigger" type="button" aria-label="Open menu" aria-pressed="false"><span aria-hidden="true"></span></button>
@@ -5043,26 +5358,6 @@
       </section>
 
       <section id="driveHud" class="drive-hud" hidden aria-label="Driving input display">
-        <div class="drive-header">
-          <div class="drive-mode-cluster">
-            <button id="driveHudMode" class="drive-hud-title" type="button" aria-pressed="false">DRIVE OFF</button>
-            <span id="driveImuState" class="drive-imu-state" data-state="idle">IMU IDLE</span>
-          </div>
-          <div class="drive-header-center">
-            <span id="driveHudGear" class="drive-gear-value" aria-label="Throttle gear">
-              <span class="drive-gear-step" data-gear="1">1</span>
-              <span class="drive-gear-step" data-gear="2">2</span>
-              <span class="drive-gear-step" data-gear="3">3</span>
-              <span class="drive-gear-step drive-gear-boost" data-gear="4">4</span>
-            </span>
-            <span id="ffbPresetControls" class="ffb-preset-controls" aria-label="FFB strength" hidden>
-              <button class="ffb-preset-button" type="button" data-ffb-preset="weak" data-bars="1" aria-label="FFB Weak" aria-pressed="false"><i></i><i></i><i></i></button>
-              <button class="ffb-preset-button" type="button" data-ffb-preset="medium" data-bars="2" aria-label="FFB Medium" aria-pressed="false"><i></i><i></i><i></i></button>
-              <button class="ffb-preset-button" type="button" data-ffb-preset="strong" data-bars="3" aria-label="FFB Strong" aria-pressed="false"><i></i><i></i><i></i></button>
-            </span>
-          </div>
-          <button id="driveHudConnection" class="drive-state drive-header-right drive-connection" type="button" data-active="false" disabled>DISCONNECTED</button>
-        </div>
         <div class="drive-instruments">
           <div id="driveMetrics" class="drive-metrics" data-damage="reserved">
             <div class="drive-control-orbit">
@@ -5095,13 +5390,26 @@
                 <span class="drive-pedal-track" aria-hidden="true"><i id="driveHudThrottle" class="drive-pedal-fill"></i></span>
                 <span class="drive-pedal-readout"><b>THR</b><output id="driveHudThrottleValue" class="drive-pedal-value">0%</output></span>
               </div>
+              <span id="driveHudGear" class="drive-gear-value" aria-label="Throttle gear">
+                <span class="drive-gear-track">
+                  <span class="drive-gear-step" data-gear="1">1</span>
+                  <span class="drive-gear-step" data-gear="2">2</span>
+                  <span class="drive-gear-step" data-gear="3">3</span>
+                  <span class="drive-gear-step drive-gear-boost" data-gear="4">4</span>
+                  <span class="drive-gear-step" data-gear="5" hidden>5</span>
+                </span>
+              </span>
             </div>
           </div>
         </div>
-        <div id="driveHudSteeringControl" class="drive-steering" data-direction="center">
+        <div class="drive-steering-row">
+          <button id="driveHudMode" class="drive-hud-title" type="button" aria-pressed="false">DRIVE OFF</button>
+          <div id="driveHudSteeringControl" class="drive-steering" data-direction="center">
           <span>STR</span>
           <span id="driveHudSteeringTrack" class="drive-steering-track" data-direction="center"><span id="driveHudSteeringMarker" class="drive-steering-marker"></span></span>
           <span id="driveHudSteering" class="drive-steering-value">C 0%</span>
+          </div>
+          <button id="driveHudConnection" class="drive-state drive-connection" type="button" data-active="false" disabled>DISCONNECTED</button>
         </div>
       </section>
       </section>
@@ -5113,6 +5421,7 @@
           <button class="gear-button" type="button" data-gear="2" aria-pressed="false">2</button>
           <button class="gear-button" type="button" data-gear="3" aria-pressed="false">3</button>
           <button class="gear-button gear-button-boost" type="button" data-gear="4" aria-pressed="false" aria-label="Activate boost gear 4">4</button>
+          <button class="gear-button" type="button" data-gear="5" aria-pressed="false" hidden>5</button>
         </div>
         <button id="btnReconnect" type="button">Connect</button>
         <button id="btnDrive" type="button" aria-pressed="false" disabled>Drive Off</button>
@@ -5121,7 +5430,8 @@
     </div>
   </div>
 
-  <section id="vehicleStatusCluster" class="vehicle-status-cluster" hidden aria-label="Vehicle speed and powertrain status">
+  <section id="vehicleStatusCluster" class="vehicle-status-cluster" aria-label="Vehicle speed and powertrain status">
+    <div id="vehicleTelemetryReadings" class="vehicle-telemetry-readings" hidden>
     <section id="vehicleSpeedGauge" class="vehicle-speed-gauge" data-state="waiting">
       <span id="vehicleSpeedLabel" class="vehicle-speed-label">EST. WHEEL SPEED</span>
       <span class="vehicle-speed-reading"><output id="vehicleSpeedValue">--</output><small id="vehicleSpeedUnit">KM/H</small></span>
@@ -5136,42 +5446,66 @@
       </div>
       <div id="vehicleEscTempVital" class="vehicle-vital" data-state="waiting" data-label="ESC temperature">
         <span class="vehicle-vital-icon controller" aria-hidden="true"></span>
-        <span class="vehicle-vital-label">ESC TEMP</span>
+        <span class="vehicle-vital-label">ESC</span>
         <span class="vehicle-vital-reading"><output id="vehicleEscTempValue">--</output><small>°C</small></span>
         <span id="vehicleEscTempStatus" class="vehicle-vital-status">WAIT</span>
       </div>
       <div id="vehicleMotorTempVital" class="vehicle-vital" data-state="waiting" data-label="Motor temperature">
         <span class="vehicle-vital-icon motor" aria-hidden="true"></span>
-        <span class="vehicle-vital-label">MOTOR TEMP</span>
+        <span class="vehicle-vital-label">MTR</span>
         <span class="vehicle-vital-reading"><output id="vehicleMotorTempValue">--</output><small>°C</small></span>
         <span id="vehicleMotorTempStatus" class="vehicle-vital-status">WAIT</span>
       </div>
     </section>
+    </div>
+      <div class="cockpit-status-row" aria-label="IMUとFFBの状態">
+        <details id="driveImuState" class="cockpit-status-item" data-state="idle" name="cockpit-status">
+          <summary aria-label="IMU 待機。クリックで詳細" aria-describedby="driveImuDetail">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4M9 12h6m-3-3v6"/></svg>
+            <span aria-hidden="true">IMU</span><span class="cockpit-status-symbol" aria-hidden="true">–</span>
+          </summary>
+          <p id="driveImuDetail" class="cockpit-status-detail">Drive OFF：IMUの校正・効果は待機中です。</p>
+        </details>
+        <details id="ffbStatus" class="cockpit-status-item" data-state="idle" name="cockpit-status">
+          <summary aria-label="FFB 待機。クリックで詳細" aria-describedby="ffbDetail">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M3 10h7m4 0h7M12 14v7M6 6c3-3 9-3 12 0"/></svg>
+            <span aria-hidden="true">FFB</span><span class="cockpit-status-symbol" aria-hidden="true">–</span>
+          </summary>
+          <p id="ffbDetail" class="cockpit-status-detail">FFBの状態を確認中です。</p>
+        </details>
+        <span id="ffbPresetControls" class="ffb-preset-controls" aria-label="FFB strength" hidden>
+          <button class="ffb-preset-button" type="button" data-ffb-preset="weak" data-bars="1" aria-label="FFB Weak" aria-pressed="false"><i></i><i></i><i></i></button>
+          <button class="ffb-preset-button" type="button" data-ffb-preset="medium" data-bars="2" aria-label="FFB Medium" aria-pressed="false"><i></i><i></i><i></i></button>
+          <button class="ffb-preset-button" type="button" data-ffb-preset="strong" data-bars="3" aria-label="FFB Strong" aria-pressed="false"><i></i><i></i><i></i></button>
+        </span>
+      </div>
   </section>
 
-    <script src="./telemetry.js?v=20260912-input-profiles-v1"></script>
+    <script src="./telemetry.js?v=20261105-osd-relay-fix"></script>
     <script
-      src="./imu-drive-calibration.js?v=20260912-input-profiles-v1"
-      onerror="this.onerror=null;this.src='../../imu-drive-calibration.js?v=20260912-input-profiles-v1'"
+      src="./imu-drive-calibration.js?v=20261105-osd-relay-fix"
     ></script>
-    <script src="./m5-audio.js?v=20260912-input-profiles-v1"></script>
+    <script src="./m5-audio.js?v=20261105-osd-relay-fix"></script>
     <script
-      src="./gamepad-profile.js?v=20260912-input-profiles-v1"
-      onerror="this.onerror=null;this.src='../../gamepad-profile.js?v=20260912-input-profiles-v1'"
+      src="./gamepad-profile.js?v=20261105-osd-relay-fix"
     ></script>
     <script
-      src="./input-profile-bridge.js?v=20260912-input-profiles-v1"
-      onerror="this.onerror=null;this.src='../../input-profile-bridge.js?v=20260912-input-profiles-v1'"
+      src="./input-profile-bridge.js?v=20261105-osd-relay-fix"
     ></script>
-    <script src="./ffb-bridge.js?v=20260912-input-profiles-v1"></script>
-    <script src="./race-battle.js?v=20260912-input-profiles-v1"></script>
-    <script src="./pilot-callout-planner.js?v=20260912-input-profiles-v1"></script>
-    <script src="./browser-kokoro-client.js?v=20260912-input-profiles-v1"></script>
-    <script src="./notification-controller.js?v=20260912-input-profiles-v1"></script>
-    <script src="./race-announcer.js?v=20260912-input-profiles-v1"></script>
-    <script src="./race-ui-performance.js?v=20260912-input-profiles-v1"></script>
-    <script src="./course-layout.js?v=20260912-input-profiles-v1"></script>
-    <script src="./pilot.js?v=20260912-input-profiles-v1"></script>
+    <script src="./input-set.js?v=20261105-osd-relay-fix"></script>
+    <script src="./input-set-runtime.js?v=20261105-osd-relay-fix"></script>
+    <script src="./input-set-setup.js?v=20261105-osd-relay-fix"></script>
+    <script src="./ffb-bridge.js?v=20261105-osd-relay-fix"></script>
+    <script src="./race-battle.js?v=20261105-osd-relay-fix"></script>
+    <script src="./pilot-callout-planner.js?v=20261105-osd-relay-fix"></script>
+    <script src="./browser-kokoro-client.js?v=20261105-osd-relay-fix"></script>
+    <script src="./driving-modes.js?v=20261105-osd-relay-fix"></script>
+    <script src="./video-receiver-metrics.js?v=20261105-osd-relay-fix"></script>
+    <script src="./notification-controller.js?v=20261105-osd-relay-fix"></script>
+    <script src="./race-announcer.js?v=20261105-osd-relay-fix"></script>
+    <script src="./race-ui-performance.js?v=20261105-osd-relay-fix"></script>
+    <script src="./course-layout.js?v=20261105-osd-relay-fix"></script>
+    <script src="./pilot.js?v=20261105-osd-relay-fix"></script>
     <!-- fpv-diagnostic-scripts -->
 </body>
 </html>

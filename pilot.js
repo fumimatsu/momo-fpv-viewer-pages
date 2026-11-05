@@ -1,16 +1,39 @@
-(() => {
+(async () => {
   'use strict';
+  // These modes belong to the local Relay build, including when this artifact is previewed locally.
+  const localOnlyParameter = ['experience', 'dummyPlug', 'tutorial', 'tutorialEntry',
+    'standbyReturn', 'simulatorControl', 'coursePosition']
+    .find(key => new URLSearchParams(location.search).has(key)
+      || new URLSearchParams(location.hash.slice(1)).has(key));
+  if (localOnlyParameter) {
+    document.body.textContent = 'この機能はローカル版Pilot専用です。通常の操縦URLで開き直してください。';
+    throw new Error('Local-only Pilot option is not available on Pages: ' + localOnlyParameter);
+  }
 
-  const PILOT_BUILD_ID = '20260912-input-profiles-v1';
+
+  const PILOT_BUILD_ID = '20261105-osd-relay-fix';
+  // Match the compact CSS viewport, including phones rotated to landscape.
+  const compactPilotViewport = window.matchMedia('(max-width: 720px), (max-width: 1024px) and (max-height: 600px)');
+  const EXPERIENCE_DEMO = false;
+  let experienceSession = null;
+  const drivingModes = window.MomoDrivingModes;
+  if (!drivingModes?.parsePolicy || !drivingModes?.gearAction) throw new Error('MomoDrivingModes is required.');
   const raceUiPerformance = window.MomoRaceUiPerformance;
   if (!raceUiPerformance?.createRaceFixture || !raceUiPerformance?.createSvgPathLookup
-      || !raceUiPerformance?.pointAtProgress || !raceUiPerformance?.createDurationSampler) {
+      || !raceUiPerformance?.pointAtProgress || !raceUiPerformance?.createDurationSampler
+      || !raceUiPerformance?.RouteMotionTracker || !raceUiPerformance?.mapAnchorFromStanding
+      || !raceUiPerformance?.mapRpmSample) {
     throw new Error('MomoRaceUiPerformance is required.');
   }
-  const courseLayout = window.MomoCourseLayout;
-  if (!courseLayout?.applyToSvg || courseLayout.id !== 'experience-v1'
-      || !Array.isArray(courseLayout.sectorBoundaries)) {
-    throw new Error('MomoCourseLayout experience-v1 is required.');
+  const requestedCourseLayout = getStringParam(['courseLayout'], 'experience-v1');
+  const courseLayout = await window.MomoCourseLayout?.load(requestedCourseLayout).catch(error => {
+    document.getElementById('raceBattleState').textContent = 'MAP CONFIG ERROR';
+    console.error(error);
+    return null;
+  });
+  if (courseLayout && (!courseLayout.applyToSvg || courseLayout.id !== requestedCourseLayout
+      || !Array.isArray(courseLayout.sectorBoundaries))) {
+    throw new Error('Configured MomoCourseLayout is required.');
   }
   const notificationModule = window.MomoNotificationController;
   if (!notificationModule?.createNotificationController || !notificationModule?.PRIORITIES) {
@@ -63,7 +86,7 @@
   const AUTO_HIDE_CURSOR = getBooleanParam('hideCursor', true);
   const CURSOR_IDLE_MS = Math.max(500, Math.min(10000, getNumberParam('cursorIdleMs', 2000)));
   const RACE_CAR_ID = getStringParam(['carId', 'raceCarId'], '');
-  const CONTROL_UI_MODE = normalizeControlUiMode(getStringParam(['controlUi'], 'auto'));
+  const CONTROL_UI_MODE = normalizeControlUiMode(getStringParam(['controlUi'], EXPERIENCE_DEMO ? 'drive' : 'auto'));
   const RC_TX_INTERVAL_MS = getNumberParam('rcTxMs', 20);
   const RC_STEERING_THROW = getNumberParam('rcSteeringThrow', 500);
   const RC_THROTTLE_THROW = getNumberParam('rcThrottleThrow', 300);
@@ -71,8 +94,8 @@
   const RC_BRAKE_VALUE = getNumberParam('rcBrakeValue', 1300);
   const RC_BRAKE_DURATION_MS = getNumberParam('rcBrakeMs', 1000);
   const RC_BRAKE_THRESHOLD = getNumberParam('rcBrakeThreshold', 1700);
-	const RC_THROTTLE_GEAR_MIN_VALUES = [1300, 1300, 1200, 1100];
-	const RC_THROTTLE_GEAR_MAX_VALUES = [1600, 1700, 1800, 1900];
+	const RC_THROTTLE_GEAR_MIN_VALUES = [1300, 1300, 1200, 1100, 1000];
+	const RC_THROTTLE_GEAR_MAX_VALUES = [1620, 1700, 1800, 1900, 2000];
 	const RC_GEAR_COUNT = 3;
   const RC_INITIAL_GEAR = Math.max(1, Math.min(RC_GEAR_COUNT, getIntegerParam('rcGear', 1)));
   const RC_STEERING_NEUTRAL_DEADBAND_US = getNumberParamAllowZero('rcSteeringNeutralDeadband', 10);
@@ -81,7 +104,12 @@
   const M5_AUDIO_ENABLED_STORAGE_KEY = 'momoM5AudioEnabled';
   const GAMEPAD_PROFILE_STORAGE_KEY = getGamepadProfileStorageKey();
   const GAMEPAD_PROFILE = loadGamepadProfile();
-  const GAMEPAD_ENABLED = getBooleanParam('gamepad', true);
+  const DUMMY_TRANSPORT = null;
+  const LOCAL_DUMMY_PLUG = false;
+  const LOCAL_GRID_RETURN_INPUT = false;
+  const OPERATION_TUTORIAL = false;
+  const STANDBY_RETURN = false;
+  const GAMEPAD_ENABLED = getBooleanParam('gamepad', true) && (!LOCAL_DUMMY_PLUG || LOCAL_GRID_RETURN_INPUT) && !EXPERIENCE_DEMO;
   const GAMEPAD_DRIVE_BUTTON_ENABLED = getBooleanParam('gamepadDriveButtonEnabled', true);
   let gamepadInput = readGamepadInputSettings();
   const OSD_UPDATE_INTERVAL_MS = getNumberParam('osdMs', 100);
@@ -89,8 +117,12 @@
   const DC_PING_ENABLED = getBooleanParam('dcPing', false);
   const DC_PING_INTERVAL_MS = getNumberParam('dcPingMs', 1000);
   // ffbTest は過去の検証 URL 向けの互換名。通常は gamepad.html の ffbEnabled を使う。
-  const FFB_ENABLED = getBooleanParamWithProfile('ffbEnabled', 'ffbEnabled', getBooleanParam('ffbTest', true));
+  const FFB_ENABLED = getBooleanParamWithProfile('ffbEnabled', 'ffbEnabled', getBooleanParam('ffbTest', true)) && !LOCAL_GRID_RETURN_INPUT && !EXPERIENCE_DEMO;
   const FFB_BRIDGE_URL = getStringParam('ffbUrl', GAMEPAD_PROFILE?.ffbBridgeUrl || 'ws://127.0.0.1:24725');
+  const inputSetRuntime = window.MomoInputSetRuntime.create(EXPERIENCE_DEMO
+    ? { pc: false, storage: { getItem: key => key === 'momoInputSetMode' ? 'v1' : null } }
+    : { url: FFB_BRIDGE_URL, required: getNumberParam('inputSetVersion', 0) === 2 });
+  let inputSetSetup = null;
   const inputProfileApi = window.MomoInputProfileBridge;
   const pcInputClient = inputProfileApi.createClient(FFB_BRIDGE_URL);
   let inputProfileCheckGeneration = -1;
@@ -126,7 +158,7 @@
   const FFB_SEND_INTERVAL_MS = Math.max(20, Math.min(100, getNumberParam('ffbSendMs', 20)));
   const FFB_RECONNECT_DELAY_MS = 2000;
   const FFB_DIRECTION_SIGN = getNumberParam('ffbDirectionSign', 1) < 0 ? -1 : 1;
-  const FFB_CORNER_DIRECTION_SIGN = getNumberParam('ffbCornerDirectionSign', -1) < 0 ? -1 : 1;
+  const FFB_CORNER_DIRECTION_SIGN = getNumberParam('ffbCornerDirectionSign', 1) < 0 ? -1 : 1;
   const AYAME_SIGNALING_URL = getStringParam(
     ['ayameUrl', 'signalingUrl'],
     'wss://ayame-labo.shiguredo.app/signaling',
@@ -135,9 +167,9 @@
   const AYAME_CLIENT_ID = getAyameClientId();
   const AYAME_SIGNALING_KEY = getStringParam(['signalingKey', 'ayameKey'], '');
   let pilotSessionTicket = getStringParam(['pilotTicket', 'sessionTicket'], '');
-  const AUTO_START = getBooleanParam('autoStart', SIGNALING_MODE !== 'ayame');
+  const AUTO_START = getBooleanParam('autoStart', SIGNALING_MODE !== 'ayame') && DUMMY_TRANSPORT !== 'preview' && !EXPERIENCE_DEMO;
   // Local UI checks can exercise Drive state without connecting to a vehicle.
-  const DRIVE_UI_TEST_MODE = !AUTO_START && getBooleanParam('driveUiTest', false);
+  const DRIVE_UI_TEST_MODE = !AUTO_START && (EXPERIENCE_DEMO || getBooleanParam('driveUiTest', false));
   const DRIVE_UI_TEST_ESC = DRIVE_UI_TEST_MODE && getBooleanParam('escUiTest', false);
   const DRIVE_UI_TEST_ESC_RPM = Math.max(0, getIntegerParam('escUiTestRpm', 18420));
   const DRIVE_UI_TEST_ESC_VOLTAGE = getNumberParam('escUiTestVoltage', 7.9);
@@ -196,7 +228,7 @@
   const RACE_MAP_DEFAULT_LAP_MS = Math.max(3000, getNumberParam('raceMapDefaultLapMs', 24000));
   const RACE_MAP_RENDER_INTERVAL_MS = 1000 / 20;
   const RACE_LAP_HISTORY_LIMIT = 20;
-  const RACE_MAP_SECTOR_BOUNDARIES = courseLayout.sectorBoundaries;
+  const RACE_MAP_SECTOR_BOUNDARIES = courseLayout?.sectorBoundaries || [];
   const RACE_MAP_COLORS = Object.freeze(['green', 'yellow', 'cyan', 'red']);
   const RACE_REAR_ATTENTION_ENABLED = getBooleanParam('rearAttention', true);
   const RACE_REAR_ATTENTION_DEMO = getBooleanParam('rearAttentionDemo', false);
@@ -224,7 +256,6 @@
     getNumberParam('blueFlagReleaseGapMs', 4000),
   );
   const G_METER_ENABLED = getBooleanParam('gMeter', true);
-  const G_METER_STANDARD_GRAVITY_MPS2 = 9.80665;
   const G_METER_FULL_SCALE_G = Math.max(0.5, Math.min(3.0, getNumberParam('gMeterScaleG', 1.5)));
   const G_METER_DOT_RADIUS_PX = 42;
   const VEHICLE_BATTERY_CELLS = Math.max(1, Math.min(8, getIntegerParam('batteryCells', 2)));
@@ -258,17 +289,12 @@
       dashboardRpmScaleFromThrottleLimit: true,
     }),
   });
-  const VEHICLE_SPEED_PROFILE_BY_DEVICE = Object.freeze({
-    '11.3': 'yokomo-offroad-250mm-v1',
-    '11.4': 'yokomo-offroad-250mm-v1',
-    '11.5': 'yokomo-offroad-250mm-v1',
-    '11.6': 'yokomo-offroad-250mm-v1',
-  });
-  const VEHICLE_SPEED_DEVICE = getStringParam(['device', 'deviceId'], '').trim();
+  const DEFAULT_VEHICLE_SPEED_PROFILE_ID = 'yokomo-offroad-250mm-v1';
   const VEHICLE_SPEED_PROFILE_ID = getStringParam(
     ['vehicleProfile', 'speedProfile'],
-    VEHICLE_SPEED_PROFILE_BY_DEVICE[VEHICLE_SPEED_DEVICE] || '',
+    DEFAULT_VEHICLE_SPEED_PROFILE_ID,
   ).trim();
+  const FFB_SPEED_MODE = getStringParam('ffbSpeedMode', 'esc_rpm');
   const VEHICLE_SPEED_DEFAULT_PROFILE = VEHICLE_SPEED_PROFILES[VEHICLE_SPEED_PROFILE_ID] || null;
   const VEHICLE_TIRE_ROLLOUT_MM = Math.max(
     0,
@@ -368,6 +394,7 @@
 	remoteRaceAudio.setAttribute('aria-hidden', 'true');
 	document.body.appendChild(remoteRaceAudio);
   const endpointInput = document.getElementById('endpoint');
+  if (DUMMY_TRANSPORT === 'relay') endpointInput.readOnly = true;
   const dataTextInput = document.getElementById('data_text');
   const steeringInput = document.getElementById('steering');
   const throttleInput = document.getElementById('throttle');
@@ -397,6 +424,10 @@
   const dcRttState = document.getElementById('dcRttState');
   const latencyState = document.getElementById('latencyState');
   const dropState = document.getElementById('dropState');
+  const bufferState = document.getElementById('bufferState');
+  const decodeTimeState = document.getElementById('decodeTimeState');
+  const packetLossState = document.getElementById('packetLossState');
+  const packetLostTotalState = document.getElementById('packetLostTotalState');
   const uptimeState = document.getElementById('uptimeState');
   const retryState = document.getElementById('retryState');
   const lastEventState = document.getElementById('lastEventState');
@@ -438,9 +469,10 @@
   const raceBattleBehindName = document.getElementById('raceBattleBehindName');
   const raceBattleBehindGap = document.getElementById('raceBattleBehindGap');
   const raceCourseMap = document.getElementById('raceCourseMap');
-  courseLayout.applyToSvg(raceCourseMap);
+  courseLayout?.applyToSvg(raceCourseMap);
   const raceCoursePath = document.getElementById('raceCoursePath');
   const raceCourseMarkers = document.getElementById('raceCourseMarkers');
+  let localizationMap = null;
   const raceSectorStrip = document.getElementById('raceSectorStrip');
   const raceSectorCells = Array.from(document.querySelectorAll('[data-race-sector]'));
   const rearAttention = document.getElementById('rearAttention');
@@ -470,6 +502,7 @@
   const btnAudio = document.getElementById('btnAudio');
   const btnAudioFilter = document.getElementById('btnAudioFilter');
   const btnM5Audio = document.getElementById('btnM5Audio');
+  const btnM5AudioStart = document.getElementById('btnM5AudioStart');
   const raceAnnounceLanguageSelect = document.getElementById('raceAnnounceLanguage');
   const btnMic = document.getElementById('btnMic');
   const micControl = btnMic?.closest('.mic-control');
@@ -483,6 +516,8 @@
   const btnStartCalibration = document.getElementById('btnStartCalibration');
   const menuOverlay = document.getElementById('menuOverlay');
   const menuGrid = document.getElementById('menuGrid');
+  const drivingModeButtons = document.querySelectorAll('[data-driving-mode]');
+  const drivingModeStatus = document.getElementById('drivingModeStatus');
   const menuContext = document.getElementById('menuContext');
   const calibrationWizard = document.getElementById('calibrationWizard');
   const calibrationProgress = document.getElementById('calibrationProgress');
@@ -499,6 +534,7 @@
   const btnCalibrationRestart = document.getElementById('btnCalibrationRestart');
   const btnCalibrationCancel = document.getElementById('btnCalibrationCancel');
   const ffbPresetControls = document.getElementById('ffbPresetControls');
+  const ffbStatus = document.getElementById('ffbStatus');
   const ffbPresetButtons = Array.from(document.querySelectorAll('[data-ffb-preset]'));
   const btnDrive = document.getElementById('btnDrive');
   const btnSend = document.getElementById('btnSend');
@@ -538,7 +574,7 @@
   const driveGmeter = document.getElementById('driveGmeter');
   const driveGmeterDot = document.getElementById('driveGmeterDot');
   const driveGmeterScale = document.getElementById('driveGmeterScale');
-  const vehicleStatusCluster = document.getElementById('vehicleStatusCluster');
+  const vehicleTelemetryReadings = document.getElementById('vehicleTelemetryReadings');
   const vehicleSpeedGauge = document.getElementById('vehicleSpeedGauge');
   const vehicleSpeedLabel = document.getElementById('vehicleSpeedLabel');
   const vehicleSpeedValue = document.getElementById('vehicleSpeedValue');
@@ -582,8 +618,7 @@
   let hasReceivedSdp = false;
   let fpsFrameCount = 0;
   let fpsStartedAt = performance.now();
-  let lastTotalVideoFrames = 0;
-  let lastQualitySampleAt = performance.now();
+  let lastPresentedQuality = null;
   let lastVideoFrameAt = 0;
   let lastDecodedFrameAt = 0;
   let reconnectTimer = null;
@@ -612,23 +647,18 @@
     iceFailed: 0,
     pcFailed: 0,
   };
-  let lastStatsSampleAt = 0;
-  let lastBytesReceived = 0;
-  let lastPacketsReceived = 0;
-  let lastPacketsLost = 0;
-  let lastFramesDropped = 0;
-  let lastJitterBufferDelay = 0;
-  let lastJitterBufferEmittedCount = 0;
-  let lastTotalProcessingDelay = 0;
-  let lastFramesDecoded = 0;
+  const receiverMetrics = FpvVideoReceiverMetrics.create();
+  let receiverMetricsPeer = null;
+  let statsRequestPeer = null;
   let lastWebRtcStatsSnapshot = null;
-  let decodedFrameHistory = [];
   let driveRequested = false;
   let rcDriveEnabled = false;
   let currentGear = RC_INITIAL_GEAR;
   let rcTxTimer = null;
   let rcBrakeTimer = null;
   let lastRcCommand = 'S:1500,T:1500';
+  let operationTutorial = null, tutorialDriveSerial = 0, tutorialTxSequence = 0, tutorialTx = null;
+  let standbyReturn = null, standbyInput = null, standbyInputSequence = 0;
   let lastTelemetry = 'n/a';
   const telemetryTracker = window.FpvTelemetry?.TelemetryTracker
     ? new window.FpvTelemetry.TelemetryTracker()
@@ -649,6 +679,9 @@
   let lastVehicleSpeedSourceAt = null;
   let vehicleHealth = null;
 	let vehicleGameplay = null;
+  let pendingDrivingMode = null;
+  let drivingModeRequestTimer = null;
+  let drivingModeMessage = '';
 	let vehiclePitPresence = null;
 	let pitStopwatchState = null;
 	let vehicleResourceAnimation = null;
@@ -678,6 +711,7 @@
   let driveHudRenderFrame = null;
   let driveHudLastRenderedAt = 0;
   let driveHudLastRenderKey = '';
+  let simulationHudSnapshot = null;
   let telemetryUiDirty = false;
   let vehicleResourceLayoutFrame = null;
   let vehicleResourceResizeObserver = null;
@@ -724,7 +758,7 @@
   let raceCourseLength = 0;
   let raceCourseLookup = null;
   const raceCourseMarkerNodes = new Map();
-  const raceCourseMotionByCar = new Map();
+  const raceCourseMotionByCar = new raceUiPerformance.RouteMotionTracker();
   const raceMapRenderSampler = raceUiPerformance.createDurationSampler();
   const raceMapLongTaskTracker = raceUiPerformance.createLongTaskTracker();
   let raceMapMetricLogCounter = 0;
@@ -1516,6 +1550,7 @@
   }
 
   async function setMicEnabled(enabled) {
+    if (EXPERIENCE_DEMO && enabled) return;
     if (!btnMic) {
       return;
     }
@@ -1606,7 +1641,7 @@
   }
 
   function formatRaceTime(milliseconds) {
-    const value = normalizeRaceNumber(milliseconds);
+    const value = normalizeOptionalRaceNumber(milliseconds);
     if (value === null) {
       return '--:--.---';
     }
@@ -1648,7 +1683,7 @@
         const lap = normalizeRaceNumber(typeof entry === 'number' ? index + 1 : entry.lap) || index + 1;
         const achievement = entry?.achievement === 'personal_best' || entry?.achievement === 'overall_best'
           ? entry.achievement : '';
-        return { lap, timeMs, achievement };
+        return { lap, timeMs, achievement: entry?.reference === true ? '' : achievement, reference: entry?.reference === true };
       })
       .filter((entry) => entry !== null)
       .sort((left, right) => right.lap - left.lap);
@@ -1876,60 +1911,30 @@
     return RACE_MAP_DEFAULT_LAP_MS;
   }
 
-  function estimateRaceMapProgress(rival, now, index, fieldSize) {
+  function estimateRaceMapProgress(rival, now) {
     const running = raceState.phaseCode === 'green' && rival.status === 'racing';
-    const localAdvanceMs = running && raceState.sampledAt > 0
-      ? Math.max(0, now - raceState.sampledAt)
-      : 0;
-    const lapDurationMs = raceMapLapDuration(rival);
-    const currentLapMs = normalizeRaceNumber(rival.currentLapMs);
-    const raceElapsedMs = normalizeRaceNumber(rival.raceElapsedMs);
-    const routeProgress = rival.routeProgress;
-    if (routeProgress && raceElapsedMs !== null) {
-      const elapsedSinceMarkerMs = Math.max(
-        0,
-        raceElapsedMs + localAdvanceMs - routeProgress.raceTimeMs,
-      );
-      return Math.min(
-        routeProgress.nextCourseProgress,
-        routeProgress.courseProgress + (elapsedSinceMarkerMs / lapDurationMs),
-      );
-    }
-    const markerIndex = normalizeRaceNumber(rival.lastMarkerIndex);
-    const markerRaceMs = normalizeRaceNumber(rival.lastMarkerRaceMs);
-    if (markerIndex !== null && markerIndex < RACE_MAP_SECTOR_BOUNDARIES.length - 1
-        && markerRaceMs !== null && raceElapsedMs !== null) {
-      const anchor = RACE_MAP_SECTOR_BOUNDARIES[markerIndex];
-      const next = RACE_MAP_SECTOR_BOUNDARIES[markerIndex + 1];
-      let elapsedSinceMarkerMs;
-      if (raceElapsedMs > markerRaceMs) {
-        elapsedSinceMarkerMs = Math.max(0, raceElapsedMs + localAdvanceMs - markerRaceMs);
-      } else {
-        const key = `${activeRaceRunId}:${markerIndex}:${markerRaceMs}`;
-        let motion = raceCourseMotionByCar.get(rival.carId);
-        if (!motion || motion.key !== key) {
-          motion = { key, elapsedMs: 0, updatedAt: now };
-          raceCourseMotionByCar.set(rival.carId, motion);
-        }
-        if (running) {
-          motion.elapsedMs += Math.max(0, now - motion.updatedAt);
-        }
-        motion.updatedAt = now;
-        elapsedSinceMarkerMs = motion.elapsedMs;
-      }
-      return Math.min(next, anchor + (elapsedSinceMarkerMs / lapDurationMs));
-    }
-    if (markerIndex === null && raceElapsedMs !== null) {
-      return ((raceElapsedMs + localAdvanceMs) / lapDurationMs) % 1;
-    }
-    if (currentLapMs !== null) {
-      return ((currentLapMs + localAdvanceMs) / lapDurationMs) % 1;
-    }
-    const count = Math.max(1, fieldSize);
-    return ((count - index) / count + 0.08) % 1;
+    const elapsed = normalizeRaceNumber(rival.raceElapsedMs);
+    return raceCourseMotionByCar.sample({
+      runId: activeRaceRunId, carId: rival.carId, nowMs: now,
+      raceElapsedMs: elapsed === null ? null : elapsed + (running ? Math.max(0, now - raceState.sampledAt) : 0),
+      anchor: raceUiPerformance.mapAnchorFromStanding(rival, RACE_MAP_SECTOR_BOUNDARIES),
+      lapDurationMs: raceMapLapDuration(rival), running,
+      // Other cars' RPM is not carried by race_state. Never borrow our RPM
+      // for a rival, and never turn display dead reckoning into an observation.
+      rpm: rival.carId === raceState.carId
+        ? raceUiPerformance.mapRpmSample(getCurrentEscSnapshot(now), now) : null,
+      sourceFresh: now - raceState.sampledAt < 3000,
+    });
   }
 
   function renderRaceCourseMap(now = performance.now()) {
+    if (localizationMap) { localizationMap.render(now); return; }
+    if (!courseLayout) {
+      if (raceCourseMap) raceCourseMap.style.display = 'none';
+      if (raceBattle) raceBattle.hidden = !RACE_MAP_ENABLED;
+      setText(raceBattleState, 'MAP CONFIG ERROR');
+      return;
+    }
     if (!raceCourseMap || !raceCoursePath || !raceCourseMarkers || !raceBattle) {
       return;
     }
@@ -1957,8 +1962,12 @@
     rivals.forEach((rival, index) => {
       activeCarIds.add(rival.carId);
       const nodes = ensureRaceCourseMarker(rival, index);
-      const progress = estimateRaceMapProgress(rival, now, index, rivals.length);
-      const point = raceUiPerformance.pointAtProgress(raceCourseLookup, progress);
+      const motion = estimateRaceMapProgress(rival, now);
+      if (!motion) { nodes.marker.setAttribute('hidden', ''); return; }
+      nodes.marker.dataset.state = motion.state;
+      nodes.marker.dataset.anchor = motion.anchorId;
+      nodes.marker.dataset.speedSource = motion.speedSource;
+      const point = raceUiPerformance.pointAtProgress(raceCourseLookup, motion.courseProgress);
       if (!point) return;
       const [offsetX, offsetY] = raceUiPerformance.markerOffset(index, rivals.length);
       const showLabel = labelCarIds.has(rival.carId);
@@ -1974,7 +1983,7 @@
       );
       nodes.label.toggleAttribute('hidden', !showLabel);
       if (showLabel) setText(nodes.label, raceMapDriverLabel(rival));
-      setText(nodes.title, `${rival.driver || rival.carId} / P${rival.position} / estimated position`);
+      setText(nodes.title, `${rival.driver || rival.carId} / P${rival.position} / ${motion.anchorId}基準・${motion.state === 'projected' ? '予測位置' : '観測待ち・保持位置'} / ${motion.speedSource}`);
     });
     for (const [carId, nodes] of raceCourseMarkerNodes) {
       if (!activeCarIds.has(carId)) {
@@ -2048,6 +2057,7 @@
   }
 
   function renderRaceBattle() {
+    if (localizationMap) { localizationMap.render(); return; }
     if (!raceBattle) {
       return;
     }
@@ -2989,7 +2999,7 @@
     }
     for (const entry of entries) {
       const item = document.createElement('li');
-      const bestClass = classifyRaceBestTime(
+      const bestClass = entry.reference ? '' : classifyRaceBestTime(
         entry.timeMs,
         raceState.bestLapMs,
         raceState.overallBestLapMs,
@@ -2998,7 +3008,7 @@
         item.classList.add(bestClass);
       }
       const label = document.createElement('span');
-      label.textContent = `LAP ${entry.lap}`;
+      label.textContent = `LAP ${entry.lap}${entry.reference ? ' 参考' : ''}`;
       const value = document.createElement('strong');
       value.textContent = formatRaceTime(entry.timeMs);
       item.append(label, value);
@@ -3096,7 +3106,7 @@
     setText(raceLapTotalCount, lapCount);
     raceLapCount?.setAttribute('aria-label', `Lap ${lap} of ${lapCount}`);
     renderRaceClock();
-    setText(raceLastLap, formatRaceTime(raceState.lastLapMs));
+    setText(raceLastLap, `${formatRaceTime(raceState.lastLapMs)}${raceState.lastLapReference ? ' 参考' : ''}`);
     setText(raceBestLap, formatRaceTime(raceState.bestLapMs));
     applyRaceBestTimeClass(raceBestLap, classifyRaceBestTime(
       raceState.bestLapMs,
@@ -3201,6 +3211,7 @@
     const standing = carId ? state.standings.find((item) => item?.carId === carId) : null;
     const runId = typeof state.raceRunId === 'string' ? state.raceRunId : '';
     const isNewRun = Boolean(runId && runId !== activeRaceRunId);
+    if (isNewRun) raceCourseMotionByCar.clear();
     if (runId) {
       activeRaceRunId = runId;
     }
@@ -3217,13 +3228,14 @@
         const achievement = entry?.achievement === 'personal_best' || entry?.achievement === 'overall_best'
           ? entry.achievement
           : '';
-        receivedRaceLapHistory.set(completedLap, { timeMs, achievement });
+        receivedRaceLapHistory.set(completedLap, { timeMs, achievement: entry?.reference === true ? '' : achievement, reference: entry?.reference === true });
       }
     }
     const laps = Array.from(receivedRaceLapHistory, ([completedLap, entry]) => ({
       lap: completedLap,
       timeMs: entry.timeMs,
       achievement: entry.achievement,
+      reference: entry.reference,
     })).sort((left, right) => right.lap - left.lap).slice(0, RACE_LAP_HISTORY_LIMIT);
     const overallBestLapCandidates = state.standings
       .map((entry) => normalizeRaceNumber(entry?.bestLapMs))
@@ -3255,6 +3267,7 @@
       allTimeMode: normalizeAllTimeMode(state.allTimeMode),
       currentLapMs: normalizeRaceNumber(standing?.currentLapMs),
       lastLapMs,
+      lastLapReference: standing?.lapTimeReference === true,
       bestLapMs: normalizeRaceNumber(standing?.bestLapMs),
       overallBestLapMs: overallBestLapCandidates.length > 0
         ? Math.min(...overallBestLapCandidates)
@@ -3656,6 +3669,7 @@
       bestLapMs,
       overallBestLapMs,
       achievement: latestLap?.achievement,
+      reference: latestLap?.reference === true || raceState.lastLapReference === true,
       position: raceState.position,
       language: raceAnnounceLanguage,
       finalLap: isFinalLap,
@@ -3817,6 +3831,7 @@
       raceState.allTimeMode = 'elapsed';
       raceState.currentLapMs = null;
       raceState.lastLapMs = null;
+      raceState.lastLapReference = false;
       raceState.bestLapMs = null;
       raceState.overallBestLapMs = null;
       raceState.startAtMs = null;
@@ -3885,6 +3900,7 @@
     } else if (raceState.phaseCode !== 'green') {
       raceStartSignalGreenUntil = 0;
     }
+    if (Object.prototype.hasOwnProperty.call(nextState, 'lastLapReference')) raceState.lastLapReference = nextState.lastLapReference === true;
     if (Object.prototype.hasOwnProperty.call(nextState, 'laps')) {
       const laps = normalizeRaceLaps(nextState.laps);
       if (laps !== null) {
@@ -4106,14 +4122,17 @@
   }
 
   function updateDriveToggleUi(canSend = dataChannel && dataChannel.readyState === 'open') {
-    const disabled = !canSend && !driveRequested && !DRIVE_UI_TEST_MODE;
-    btnDrive.disabled = disabled;
+    const disabled = LOCAL_DUMMY_PLUG || Boolean(pendingDrivingMode) || (!canSend && !driveRequested && !DRIVE_UI_TEST_MODE);
+    const inputDisabled = LOCAL_GRID_RETURN_INPUT
+      ? !window.MomoGridReturnDriveUi?.ready() || window.MomoGridReturnDriveUi.snapshot().busy : disabled;
+    btnDrive.disabled = inputDisabled;
     if (driveHudMode) {
-      driveHudMode.disabled = disabled;
+      driveHudMode.disabled = inputDisabled;
     }
   }
 
   function updateConnectionUi() {
+    updateDrivingModeUi();
     setText(wsState, ws ? ['connecting', 'open', 'closing', 'closed'][ws.readyState] : 'closed');
     setText(iceState, peerConnection ? peerConnection.iceConnectionState : 'new');
     setText(dcState, dataChannel ? dataChannel.readyState : 'closed');
@@ -4226,24 +4245,27 @@
       updateM5AudioUi();
       return false;
     }
-    const accepted = await m5AudioPlayer.setEnabled(m5AudioPreferredEnabled);
+    const accepted = m5AudioPlayer.setEnabled(m5AudioPreferredEnabled);
     sendM5AudioSubscription();
     updateM5AudioUi();
     return accepted;
   }
 
-  function retryPreferredM5Audio() {
+  function retryPreferredM5Audio(event) {
+    if (event?.isTrusted === false || event?.repeat || event?.target?.closest?.('#btnM5Audio')) return;
     if (!m5AudioPreferredEnabled || m5AudioPlayer?.snapshot().enabled) return;
-    void applyM5AudioPreference();
+    m5AudioPlayer?.resumeFromInteraction();
   }
 
   function updateM5AudioUi(snapshot = null, status = null) {
     const player = m5AudioPlayer;
-    const enabled = snapshot?.enabled ?? player?.snapshot().enabled ?? false;
+    const state = snapshot || player?.snapshot();
+    const waiting = state?.waitingForInteraction === true;
     if (btnM5Audio) {
-      btnM5Audio.textContent = enabled ? 'M5 Audio On' : 'M5 Audio';
-      btnM5Audio.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      btnM5Audio.textContent = m5AudioPreferredEnabled ? (waiting ? 'M5 Audio On · Waiting' : 'M5 Audio On') : 'M5 Audio';
+      btnM5Audio.setAttribute('aria-pressed', m5AudioPreferredEnabled ? 'true' : 'false');
     }
+    setElementHidden(btnM5AudioStart, !MEDIA_CONTROLS_VISIBLE || !m5AudioPreferredEnabled || !waiting);
     setText(m5AudioState, status || player?.getStatus() || 'unavailable');
   }
 
@@ -4255,11 +4277,11 @@
   }
 
   function updateDecodedFps(value) {
-    setText(fpsState, value.toFixed(1));
+    setText(fpsState, Number.isFinite(value) ? value.toFixed(1) : 'n/a');
   }
 
   function updateRenderFps(value) {
-    setText(renderFpsState, value.toFixed(1));
+    setText(renderFpsState, Number.isFinite(value) ? value.toFixed(1) : 'n/a');
   }
 
   function getLinkStatus() {
@@ -4427,42 +4449,53 @@
     return performance.now() - lastMediaFrameAt > VIDEO_FREEZE_TIMEOUT_MS;
   }
 
+  function resetRenderFpsWindow() {
+    fpsFrameCount = 0;
+    fpsStartedAt = performance.now();
+    lastPresentedQuality = null;
+    updateRenderFps(null);
+  }
+
   function startFpsMonitor() {
+    document.addEventListener('visibilitychange', resetRenderFpsWindow);
     if ('requestVideoFrameCallback' in remoteVideo) {
       const onVideoFrame = () => {
         lastVideoFrameAt = performance.now();
         fpsFrameCount += 1;
-        const now = performance.now();
-        const elapsed = now - fpsStartedAt;
-        if (elapsed >= 1000) {
-          updateRenderFps((fpsFrameCount * 1000) / elapsed);
-          fpsFrameCount = 0;
-          fpsStartedAt = now;
-        }
         remoteVideo.requestVideoFrameCallback(onVideoFrame);
       };
       remoteVideo.requestVideoFrameCallback(onVideoFrame);
+    }
+  }
+
+  // Reuse the existing 1 Hz stats timer, including when no frame callback arrives.
+  function sampleRenderFps(now) {
+    if (!peerConnection || document.hidden) {
+      resetRenderFpsWindow();
       return;
     }
-
-    window.setInterval(() => {
-      if (!remoteVideo.getVideoPlaybackQuality) {
-        return;
-      }
+    const elapsed = now - fpsStartedAt;
+    if ('requestVideoFrameCallback' in remoteVideo) {
+      updateRenderFps(elapsed > 0 ? fpsFrameCount * 1000 / elapsed : null);
+    } else if (remoteVideo.getVideoPlaybackQuality) {
       const quality = remoteVideo.getVideoPlaybackQuality();
-      const now = performance.now();
-      const elapsed = now - lastQualitySampleAt;
-      if (elapsed <= 0) {
-        return;
-      }
-      const frameDelta = quality.totalVideoFrames - lastTotalVideoFrames;
-      if (frameDelta > 0) {
-        lastVideoFrameAt = now;
-      }
-      updateRenderFps((frameDelta * 1000) / elapsed);
-      lastTotalVideoFrames = quality.totalVideoFrames;
-      lastQualitySampleAt = now;
-    }, 1000);
+      const previous = lastPresentedQuality;
+      const valid = previous && elapsed > 0
+        && Number.isFinite(quality.totalVideoFrames) && Number.isFinite(quality.droppedVideoFrames)
+        && Number.isFinite(previous.totalVideoFrames) && Number.isFinite(previous.droppedVideoFrames)
+        && quality.totalVideoFrames >= previous.totalVideoFrames
+        && quality.droppedVideoFrames >= previous.droppedVideoFrames;
+      const totalDelta = valid ? quality.totalVideoFrames - previous.totalVideoFrames : null;
+      const presented = valid ? totalDelta - (quality.droppedVideoFrames - previous.droppedVideoFrames) : null;
+      updateRenderFps(presented !== null && presented >= 0 ? presented * 1000 / elapsed : null);
+      // Preserve the existing watchdog's observation of total-frame progress.
+      if (previous && quality.totalVideoFrames > previous.totalVideoFrames) lastVideoFrameAt = now;
+      lastPresentedQuality = { totalVideoFrames: quality.totalVideoFrames, droppedVideoFrames: quality.droppedVideoFrames };
+    } else {
+      updateRenderFps(null);
+    }
+    fpsFrameCount = 0;
+    fpsStartedAt = now;
   }
 
   function buildCommand() {
@@ -4470,6 +4503,14 @@
   }
 
   function syncCommandFromSliders() {
+    if (STANDBY_RETURN && rcDriveEnabled) {
+      const steering = (Number(steeringInput.value) - 1500) / Math.max(1, Math.abs(RC_STEERING_THROW));
+      const pwm = Number(throttleInput.value) - 1500;
+      standbyInput = { sequence: ++standbyInputSequence, capturedAt: performance.now(),
+        steering: Math.max(-1, Math.min(1, steering)),
+        throttle: Math.max(0, Math.min(1, pwm / Math.max(1, getThrottleGearMax() - 1500))),
+        brake: Math.max(0, Math.min(1, -pwm / Math.max(1, 1500 - getThrottleGearMin()))) };
+    }
     steeringValue.value = steeringInput.value;
     throttleValue.value = throttleInput.value;
     lastRcCommand = buildCommand();
@@ -4490,9 +4531,64 @@
     }, FFB_RECONNECT_DELAY_MS);
   }
 
+  function describeFfbIndicator(snapshot, options) {
+    const state = snapshot || {};
+    if (!options.enabled) return { state: 'idle', label: 'FFB 無効', detail: 'FFBは設定で無効です。出力していません。' };
+    if (!['esc_rpm', 'control_proxy'].includes(options.speedMode)) {
+      return { state: 'error', label: 'FFB 設定エラー', detail: 'FFB速度モードの設定が不正です。出力を停止しています。' };
+    }
+    if (state.updateRequired) return { state: 'error', label: 'FFB 更新が必要', detail: 'FFB Bridgeの更新が必要です。出力を停止しています。' };
+    if (state.lastError) return { state: 'error', label: 'FFB エラー', detail: String(state.lastError) };
+    if (!state.connected) {
+      return state.connecting
+        ? { state: 'waiting', label: 'FFB 接続中', detail: 'FFB Bridgeに接続中です。まだ出力していません。' }
+        : { state: 'warning', label: 'FFB 未接続', detail: 'FFB Bridgeに未接続です。FFB出力はありません。Bridgeの起動と接続先を確認してください。' };
+    }
+    if (!state.acquired) return { state: 'waiting', label: 'FFB デバイス準備中', detail: 'Bridge接続済み。ハンコンを取得できていません。FFB出力はありません。' };
+    const preset = `強度：${options.preset}。`;
+    if (!options.driveEnabled || !options.outputEnabled) {
+      return { state: 'idle', label: 'FFB 待機', detail: `ハンコン接続済み。Drive OFF／準備中または車体通信待ちのため、FFB出力は停止しています。${preset}` };
+    }
+    const speed = state.lastStatus?.speedStatus;
+    const motion = state.lastStatus?.motionSource;
+    const speedLabel = speed === 'control_proxy' ? '操作量による速度推定' : speed === 'fresh' ? 'ESC速度' : '速度不明';
+    if (!state.lastStatus?.dynamics?.enabled) {
+      return { state: 'waiting', label: 'FFB 出力確認中', detail: `ハンコン接続済み。Bridgeから有効な出力状態が届くのを待っています。${preset}` };
+    }
+    const limited = !motion?.valid || !['control_proxy', 'fresh'].includes(speed);
+    return {
+      state: limited ? 'warning' : 'ready',
+      label: limited ? 'FFB 一部効果制限' : 'FFB 正常',
+      detail: `FFB V4：${speedLabel}。${motion?.valid ? 'IMU効果 ON。' : 'IMU効果 OFF。'}${preset}`,
+    };
+  }
+
+  function renderCockpitIndicator(element, status) {
+    if (!element) return;
+    setDatasetIfChanged(element, 'state', status.state);
+    const summary = element.querySelector('summary');
+    setAttributeIfChanged(summary, 'aria-label', `${status.label}。クリックで詳細`);
+    setAttributeIfChanged(summary, 'title', status.detail);
+    setText(element.querySelector('.cockpit-status-symbol'),
+      status.state === 'ready' ? '✓' : status.state === 'idle' ? '–' : status.state === 'waiting' ? '…' : '!');
+    setText(element.querySelector('.cockpit-status-detail'), status.detail);
+  }
+
+  function updateFfbIndicator(snapshot = ffbClient?.snapshot?.()) {
+    renderCockpitIndicator(ffbStatus, describeFfbIndicator(snapshot, {
+      enabled: FFB_ENABLED,
+      driveEnabled: rcDriveEnabled,
+      outputEnabled: ffbOutputEnabled,
+      speedMode: FFB_SPEED_MODE,
+      preset: activeFfbPreset,
+    }));
+  }
+
   function updateFfbState(snapshot = ffbClient?.snapshot?.()) {
+    updateFfbIndicator(snapshot);
     if (!FFB_ENABLED) return;
     const state = snapshot || { connected: false, connecting: false, acquired: false, devices: [], lastError: '' };
+    if (state.updateRequired) return;
     const devices = Array.isArray(state.devices) ? state.devices : [];
     if (!state.connected) {
       ffbAcquireRequestedDeviceId = '';
@@ -4536,12 +4632,10 @@
       }
       return;
     }
-    const supportsVehicleDynamics = ffbClient.supportsFeature?.('vehicleDynamicsV3')
-      || ffbClient.supportsFeature?.('vehicleDynamicsV2')
-      || ffbClient.supportsFeature?.('vehicleDynamicsV1');
+    const supportsVehicleDynamics = ffbClient.supportsFeature?.('vehicleDynamicsV4');
     if (!supportsVehicleDynamics) {
       if (!ffbNativeProtocolWarningShown) {
-        console.warn('FFB Bridge must support vehicleDynamicsV1, vehicleDynamicsV2, or vehicleDynamicsV3. Update the Native Bridge.');
+        console.warn('FFB Bridge must support vehicleDynamicsV4. Update the Native Bridge.');
         ffbNativeProtocolWarningShown = true;
       }
       if (ffbForceActive) ffbClient.stopAll();
@@ -4549,24 +4643,23 @@
       return;
     }
     ffbNativeProtocolWarningShown = false;
-    const motion = getMotionSnapshot();
-    const imuEffectsEnabled = imuDriveCalibration.snapshot().imuEffectsEnabled;
-    const motionFresh = Boolean(imuEffectsEnabled && motion && !motion.stale);
-    const motionPlatform = motion?.motionPlatformMotion || null;
-    const motionPlatformFresh = Boolean(
-      ffbClient.supportsFeature?.('virtualMotionPlatformV1')
-        && imuEffectsEnabled
-        && motion
-        && !motion.stale
-        && motionPlatform,
-    );
+    if (!['esc_rpm', 'control_proxy'].includes(FFB_SPEED_MODE)) {
+      if (ffbForceActive) ffbClient.stopAll();
+      ffbForceActive = false;
+      return;
+    }
+    const imuStream = telemetryTracker?.getSnapshot(nowMs).streams
+      .find((stream) => stream.src === imuDriveModule.IMU_SOURCE);
+    const imuGate = imuDriveCalibration.snapshot();
+    const motion = window.FpvFfbBridge.createMotionSampleV4(
+      imuStream, imuGate.imuEffectsEnabled, nowMs);
     const speed = dashboardSpeed || getFfbVehicleSpeedState(nowMs);
     const control = getFfbControlIntent();
-    const throttle = Math.max(-1, Math.min(1, (Number(throttleInput?.value || 1500) - 1500) / 500));
     const sent = ffbClient.sendVehicleDynamics({
       enabled: true,
       preset: activeFfbPreset,
-      throttle,
+      steering: Math.max(-1, Math.min(1, (Number(steeringInput?.value || 1500) - 1500) / 500)),
+      speedMode: FFB_SPEED_MODE,
       propulsionIntent: control.propulsion,
       brakeIntent: control.brake,
       speedFresh: speed.fresh,
@@ -4574,7 +4667,7 @@
       speedConfidence: speed.confidence,
       speedFullKph: VEHICLE_FFB_SPEED_FULL_KPH,
       speedSource: speed.source,
-      vehicleProfileId: VEHICLE_SPEED_PROFILE_ID,
+      vehicleProfileId: VEHICLE_SPEED_PROFILE_ID || (VEHICLE_SPEED_PROFILE_READY ? 'url-speed-profile' : ''),
       speedBootId: speed.bootId,
       speedSequence: speed.sequence,
       speedSampleTimeUs: speed.sampleTimeUs,
@@ -4584,16 +4677,12 @@
       parkingFriction: FFB_PARKING_FRICTION,
       baseDamper: FFB_BASE_DAMPER,
       speedDamper: FFB_SPEED_DAMPER,
-      motionFresh,
-      forwardMps2: motionFresh ? Number(motion.motion?.forwardMps2) || 0 : 0,
-      lateralMps2: motionFresh ? Number(motion.motion?.lateralMps2) || 0 : 0,
-      cornerLoad: motionFresh ? Number(motion.cornerLoad) || 0 : 0,
-      surfaceRoughness: motionFresh ? Number(motion.surfaceRoughness) || 0 : 0,
-      motionProfile: 'balanced',
-      motionPlatformFresh,
-      motionForwardMps2: motionPlatformFresh ? Number(motionPlatform.forwardMps2) || 0 : 0,
-      motionLateralMps2: motionPlatformFresh ? Number(motionPlatform.lateralMps2) || 0 : 0,
-      motionVerticalMps2: motionPlatformFresh ? Number(motionPlatform.verticalMps2) || 0 : 0,
+      motion,
+      imuGate: {
+        state: imuGate.state, reason: imuGate.reason, bootId: imuGate.bootId,
+        calibrationId: imuGate.calibrationId,
+        lastTelemetryAgeMs: imuGate.lastTelemetryAgeMs ?? 0,
+      },
       hp: Number.isFinite(Number(vehicleHealth?.hp)) ? Number(vehicleHealth.hp) : 100,
       cornerDirectionSign: FFB_CORNER_DIRECTION_SIGN,
     });
@@ -4674,6 +4763,7 @@
   }
 
   function updateFfbPresetControls() {
+    updateFfbIndicator();
     if (ffbPresetControls) {
       ffbPresetControls.hidden = !FFB_ENABLED;
     }
@@ -4685,6 +4775,7 @@
   }
 
   function setFfbPreset(preset, source = 'ui') {
+    if (source === 'ui' && operationTutorial?.skip()) { recordEvent('tutorial skipped', 'ffb_control'); return; }
     if (!FFB_ENABLED) return;
     const next = normalizeFfbPreset(preset);
     if (next === activeFfbPreset) return;
@@ -4695,15 +4786,38 @@
   }
 
   function cycleFfbPreset() {
+    if (document.hidden || acknowledgeWheelUi()) return;
     const presets = Object.keys(FFB_PRESETS);
     const currentIndex = presets.indexOf(activeFfbPreset);
     setFfbPreset(presets[(currentIndex + 1) % presets.length], 'gamepad');
+  }
+
+  function acknowledgeWheelUi() {
+    // The stop gate remains in charge even while an error or a retry is visible.
+    if (standbyReturn?.acknowledge()) { recordEvent('wheel confirm', 'standby_return'); return true; }
+    const reload = document.querySelector('.pilot-load-error [data-wheel-confirm]');
+    if (reload) { reload.click(); return true; }
+    if (isMenuOpen()) { setMenuOpen(false); recordEvent('wheel confirm', 'menu_close'); return true; }
+    const settings = document.querySelector('.operation-settings[open]');
+    if (settings) { settings.open = false; recordEvent('wheel confirm', 'tutorial_settings_close'); return true; }
+    if (operationTutorial?.skip()) { recordEvent('tutorial skipped', 'ffb_button'); return true; }
+    return false;
+  }
+
+  function showPilotLoadError(message) {
+    const notice = document.createElement('section'); notice.className = 'pilot-load-error';
+    notice.setAttribute('role', 'alertdialog'); notice.setAttribute('aria-label', '画面の読み込みエラー');
+    notice.style.cssText = 'position:fixed;top:15%;left:10%;z-index:60;background:#742d2b;color:white;padding:20px';
+    notice.innerHTML = '<p></p><button data-wheel-confirm>再読み込み（FFBボタン）</button>';
+    notice.querySelector('p').textContent = message;
+    notice.querySelector('button').onclick = () => location.reload(); document.body.append(notice);
   }
 
   function initializeFfb() {
     if (!FFB_ENABLED) return;
     if (!window.FpvFfbBridge?.FfbBridgeClient) {
       console.warn('FFB Bridge client script was not loaded');
+      updateFfbIndicator({ lastError: 'FFB Bridgeのスクリプトを読み込めませんでした。ページを再読み込みしてください。' });
       return;
     }
     ffbClient = new window.FpvFfbBridge.FfbBridgeClient({
@@ -4715,6 +4829,7 @@
   }
 
   function sendCommand(command, options = {}) {
+    if (LOCAL_DUMMY_PLUG) return false; // No browser RC may overwrite the independent process.
     const trackRc = options.trackRc !== false;
     const captureRunning = window.fpvCpuShadowCapture?.running === true;
     const sentAtMs = captureRunning ? performance.now() : null;
@@ -4884,9 +4999,9 @@
       rpmFresh,
       rpmRatio: rpmFresh ? Math.max(0, Math.min(1, mechanicalRpm / dashboardRpmFull)) : 0,
       dashboardRpmFull: rpmFresh ? dashboardRpmFull : 0,
-      bootId: typeof snapshot?.boot === 'string' ? snapshot.boot : '',
-      sequence: Number.isInteger(snapshot?.seq) ? snapshot.seq : -1,
-      sampleTimeUs: Number.isSafeInteger(snapshot?.t_us) ? snapshot.t_us : -1,
+      bootId: typeof snapshot?.state?.boot === 'string' ? snapshot.state.boot : '',
+      sequence: Number.isInteger(snapshot?.state?.seq) ? snapshot.state.seq : -1,
+      sampleTimeUs: Number.isSafeInteger(snapshot?.state?.t_us) ? snapshot.state.t_us : -1,
       ageMs: Number.isFinite(ageMs) ? ageMs : -1,
       maxAgeMs,
     };
@@ -5170,7 +5285,18 @@
     const telemetryResult = telemetryTracker?.ingest(message, arrivalMs);
     if (telemetryResult?.accepted) {
       imuDriveCalibration.ingest(telemetryResult.payload, arrivalMs);
+      if (LOCAL_DUMMY_PLUG) window.MomoGridReturnDriveUi?.ingest(telemetryResult.payload, arrivalMs);
       latestMotion = motionExtractor?.ingest(telemetryResult.payload, arrivalMs) || latestMotion;
+      if (telemetryResult.payload.k === 'e') {
+        const stream = telemetryTracker.getSnapshot(arrivalMs).streams.find(s => s.src === 'imu0');
+        const preview = window.FpvFfbBridge?.createImpactPreviewV1?.(
+          telemetryResult.payload, stream, RACE_CAR_ID || raceState.carId,
+          ffbOutputEnabled && rcDriveEnabled && imuDriveCalibration.snapshot().imuEffectsEnabled, arrivalMs,
+        );
+        if (preview) ffbClient?.previewVehicleImpact?.({
+          ...preview, preset: activeFfbPreset, directionSign: FFB_DIRECTION_SIGN,
+        });
+      }
     }
     updateTelemetryUi();
     if (window.fpvCpuShadowCapture?.running === true) {
@@ -5228,6 +5354,8 @@
     const eventLateralAxis = Number(event.axis?.[1]);
     const measuredLateral = Number(motion?.motion?.lateralMps2);
     ffbClient.triggerVehicleImpact({
+      eventId: event.eventId,
+      impactKind,
       impactClass: String(event?.impactClass || '').toLowerCase(),
       preset: activeFfbPreset,
       lateralAxis: Number.isFinite(eventLateralAxis) ? eventLateralAxis : null,
@@ -5263,23 +5391,21 @@
     if (driveGmeter.hidden !== !G_METER_ENABLED) driveGmeter.hidden = !G_METER_ENABLED;
     if (!G_METER_ENABLED) return;
     setText(driveGmeterScale, `${G_METER_FULL_SCALE_G.toFixed(1)}G`);
-    const forwardMps2 = Number(motion?.motion?.forwardMps2);
-    const lateralMps2 = Number(motion?.motion?.lateralMps2);
-    const hasMotion = motion && !motion.stale
-      && Number.isFinite(forwardMps2) && Number.isFinite(lateralMps2);
-    if (!hasMotion) {
-      setDatasetIfChanged(driveGmeter, 'state', motion?.stale ? 'stale' : 'waiting');
+    const reading = window.FpvTelemetry.getGmeterReading(motion);
+    if (reading.state !== 'active') {
+      setDatasetIfChanged(driveGmeter, 'state', reading.state);
       setDatasetIfChanged(driveGmeter, 'saturated', 'false');
       setStylePropertyIfChanged(driveGmeter, '--g-x', '0px');
       setStylePropertyIfChanged(driveGmeter, '--g-y', '0px');
-      setAttributeIfChanged(driveGmeter, 'aria-label', motion?.stale
-        ? 'G meter telemetry stale'
-        : 'G meter waiting for vehicle telemetry');
+      const unavailable = reading.state === 'stale' ? 'G meter telemetry stale'
+        : reading.state === 'uncalibrated' ? 'G meter waiting for calibrated gravity-removed acceleration'
+          : 'G meter waiting for vehicle telemetry';
+      setAttributeIfChanged(driveGmeter, 'aria-label', unavailable);
+      setAttributeIfChanged(driveGmeter, 'title', unavailable);
       return;
     }
-
-    const forwardG = forwardMps2 / G_METER_STANDARD_GRAVITY_MPS2;
-    const leftG = lateralMps2 / G_METER_STANDARD_GRAVITY_MPS2;
+    const { forwardG, leftG } = reading;
+    setAttributeIfChanged(driveGmeter, 'title', 'G meter: calibrated gravity-removed acceleration');
     // CSS の右・下を正とする。横 G は運転時の見た目に合わせて描画だけ左右反転する。
     const x = Math.max(-1, Math.min(1, leftG / G_METER_FULL_SCALE_G));
     const y = Math.max(-1, Math.min(1, forwardG / G_METER_FULL_SCALE_G));
@@ -5411,12 +5537,13 @@
 		const boostRemainingMs = Number(payload?.boostRemainingMs);
 		if (![hp, fuel, boost, gear, speedCap, boostRemainingMs].every(Number.isFinite)
 			|| hp < 0 || hp > 100 || fuel < 0 || fuel > 100 || boost < 0 || boost > 100
-			|| !Number.isInteger(gear) || gear < 1 || gear > 4
+			|| !Number.isInteger(gear) || gear < 1 || gear > 5
 			|| !['healthy', 'damaged', 'critical', 'limp'].includes(payload.mode)
 			|| !['normal', 'low', 'empty'].includes(payload.fuelState)
 			|| !['charging', 'ready', 'active'].includes(payload.boostState)) {
 			return;
 		}
+		if (drivingModes.parsePolicy(payload) === null) return;
 		const previousHp = vehicleHealth?.hp;
 		const hadGameplay = vehicleGameplay !== null;
 		const previousDisplayedGear = vehicleGameplay?.boostState === 'active' ? 4 : currentGear;
@@ -5432,8 +5559,13 @@
 			receivedAt: performance.now(),
 		};
 		vehicleHealth = { hp, speedCap, mode: payload.mode };
-		if (gear <= RC_GEAR_COUNT && gear !== currentGear) {
+		if (gear <= getDrivingProfile().gearCount && gear !== currentGear) {
 			currentGear = gear;
+		}
+		if (pendingDrivingMode === payload.drivingMode) {
+			clearDrivingModeRequest();
+			drivingModeMessage = '';
+			setRcInputs(1500, 1500);
 		}
 		const nextDisplayedGear = vehicleGameplay.boostState === 'active' ? 4 : currentGear;
 		if (hadGameplay && nextDisplayedGear !== previousDisplayedGear) {
@@ -5441,7 +5573,7 @@
 		}
 		updateGearUi();
 		updateVehicleHealthUi(Number.isFinite(previousHp) && hp < previousHp);
-		if (previousBoostState !== payload.boostState) {
+		if (getDrivingProfile().boostEnabled && previousBoostState !== payload.boostState) {
 			publishBoostNotification(payload.boostState);
 		}
 		sendFfbState();
@@ -5513,6 +5645,13 @@
 		vehicleResourceAnimationFrame = requestAnimationFrame(animate);
 	}
 
+	function pitStopwatchLabelFor(pit) {
+		if (pit.serviceState === 'complete') return 'PIT COMPLETE';
+		if (pit.recoveryState === 'moving' || pit.recoveryState === 'waiting_stop') return 'PIT · 停止待ち';
+		if (pit.recoveryState !== undefined && pit.recoveryState !== 'ready') return 'PIT · RPM確認不能';
+		return pit.recoveryState === 'ready' ? 'PIT SERVICE' : 'PIT IN';
+	}
+
 	function formatPitStopwatchElapsed(elapsedMs) {
 		const tenths = Math.max(0, Math.floor(elapsedMs / 100));
 		const minutes = Math.floor(tenths / 600);
@@ -5537,7 +5676,7 @@
 		}
 		pitStopwatch.dataset.state = vehiclePitPresence.serviceState === 'complete' ? 'complete' : 'servicing';
 		setText(pitStopwatchLabel,
-			vehiclePitPresence.serviceState === 'complete' ? 'PIT COMPLETE' : 'PIT IN');
+			pitStopwatchLabelFor(vehiclePitPresence));
 		pitStopwatchTime.value = formatPitStopwatchElapsed(currentPitStopwatchElapsed(now));
 		const wasHidden = pitStopwatch.hidden;
 		pitStopwatch.hidden = false;
@@ -5590,6 +5729,9 @@
 			|| !['outside', 'servicing', 'complete'].includes(payload.serviceState)) {
 			return;
 		}
+		if (payload.recoveryState !== undefined
+			&& (!['outside', 'rpm_unknown', 'rpm_invalid', 'rpm_stale', 'moving', 'waiting_stop', 'ready'].includes(payload.recoveryState)
+				|| payload.present === (payload.recoveryState === 'outside'))) return;
 		const expectedCarId = RACE_CAR_ID || raceState.carId || '';
 		if (expectedCarId && payload.carId && payload.carId !== expectedCarId) return;
 		vehiclePitPresence = payload;
@@ -5599,12 +5741,41 @@
 		}
 	}
 
+	function syncVehicleResourceVisibility() {
+		const visible = {
+			hp: vehicleGameplay?.damageEnabled === true,
+			fuel: vehicleGameplay?.fuelConsumptionEnabled === true,
+			boost: vehicleGameplay?.boostEnabled === true && getDrivingProfile().boostEnabled,
+		};
+		let count = 0;
+		let changed = false;
+		for (const [element, enabled] of [[vehicleResourceHp, visible.hp], [vehicleResourceFuel, visible.fuel], [vehicleResourceBoost, visible.boost]]) {
+			if (enabled) count++;
+			if (element && element.hidden !== !enabled) {
+				element.hidden = !enabled;
+				changed = true;
+			}
+		}
+		if (vehicleResourceHud) {
+			if (vehicleResourceHud.hidden !== (count === 0)) {
+				vehicleResourceHud.hidden = count === 0;
+				changed = true;
+			}
+			setDatasetIfChanged(vehicleResourceHud, 'resourceCount', String(count));
+		}
+		if (changed) scheduleVehicleResourceLayout();
+		if (count === 0) {
+			if (vehicleResourceAnimationFrame) cancelAnimationFrame(vehicleResourceAnimationFrame);
+			vehicleResourceAnimationFrame = 0;
+			vehicleResourceAnimation = null;
+		}
+		return visible;
+	}
+
 	function updateVehicleHealthUi(impact = false) {
 		if (!vehicleHealth || !vehicleResourceHud || !vehicleResourceHp) return;
-		if (vehicleResourceHud.hidden) {
-			vehicleResourceHud.hidden = false;
-			scheduleVehicleResourceLayout();
-		}
+		const visible = syncVehicleResourceVisibility();
+		if (!visible.hp && !visible.fuel && !visible.boost) return;
 		setDatasetIfChanged(vehicleResourceHp, 'state', vehicleHealth.mode);
 		setText(vehicleResourceHpStatus, {
 			healthy: 'OK',
@@ -5612,17 +5783,13 @@
 			critical: 'CRIT',
 			limp: 'LIMP',
 		}[vehicleHealth.mode] || 'N/A');
-		if (impact) {
+		if (impact && visible.hp) {
 			const impactClass = vehicleHealth.mode === 'limp'
 				? 'severe'
 				: vehicleHealth.mode === 'critical' ? 'strong' : 'weak';
 			publishDamageNotification(impactClass, 700);
 		}
 
-		if (!vehicleGameplay) {
-			updateVehicleResourceRecoveryDisplay(vehicleHealth.hp, vehicleResourceDisplay.fuel);
-			return;
-		}
 		setDatasetIfChanged(vehicleResourceFuel, 'state', vehicleGameplay.fuelState);
 		updateVehicleResourceRecoveryDisplay(vehicleHealth.hp, vehicleGameplay.fuel);
 		setDatasetIfChanged(vehicleResourceBoost, 'state', vehicleGameplay.boostState);
@@ -5636,10 +5803,11 @@
 				setOutputValueIfChanged(vehicleResourceBoostValue, Math.round(vehicleGameplay.boost));
 			}
 		}
-		setAttributeIfChanged(vehicleResourceHud,
-			'aria-label',
-			`Damage ${Math.round(vehicleGameplay.hp)}, fuel ${Math.round(vehicleGameplay.fuel)}, boost ${Math.round(vehicleGameplay.boost)}`,
-		);
+		const labels = [];
+		if (visible.hp) labels.push(`Damage ${Math.round(vehicleHealth.hp)}`);
+		if (visible.fuel) labels.push(`fuel ${Math.round(vehicleGameplay.fuel)}`);
+		if (visible.boost) labels.push(`boost ${Math.round(vehicleGameplay.boost)}`);
+		setAttributeIfChanged(vehicleResourceHud, 'aria-label', labels.join(', '));
   }
 
   function vehicleHealthModeForUiTest(hp) {
@@ -5655,8 +5823,7 @@
       return;
     }
     const seq = parts[1];
-    const fallbackSentAt = Number(parts[2]);
-    const sentAt = pendingDcPings.get(seq) ?? fallbackSentAt;
+    const sentAt = pendingDcPings.get(seq);
     pendingDcPings.delete(seq);
     if (!Number.isFinite(sentAt)) {
       return;
@@ -5721,7 +5888,65 @@
 		return RC_THROTTLE_GEAR_MAX_VALUES[gear - 1] || 1800;
   }
 
+  function getDrivingProfile() {
+    return drivingModes.parsePolicy(vehicleGameplay || { gear: 1 }) || drivingModes.profiles.normal;
+  }
+
+  function clearDrivingModeRequest() {
+    pendingDrivingMode = null;
+    window.clearTimeout(drivingModeRequestTimer);
+    drivingModeRequestTimer = null;
+  }
+
+  function updateDrivingModeUi() {
+    const profile = getDrivingProfile();
+    const supported = Boolean(vehicleGameplay && drivingModes.parsePolicy(vehicleGameplay));
+    const connected = driveChannel?.readyState === 'open';
+    const fresh = supported && performance.now() - vehicleGameplay.receivedAt < 1500;
+    for (const button of drivingModeButtons) {
+      const disabled = driveRequested || rcDriveEnabled || !connected || !fresh || Boolean(pendingDrivingMode);
+      if (button.disabled !== disabled) button.disabled = disabled;
+      setAttributeIfChanged(button, 'aria-pressed', String(supported && button.dataset.drivingMode === profile.id));
+    }
+    const status = pendingDrivingMode ? 'モードを変更中…'
+      : !connected ? '車両に接続すると選択できます。'
+      : !supported ? 'モード切り替えにはRelayの更新が必要です。'
+      : !fresh ? '車両の状態を確認中です。'
+      : driveRequested || rcDriveEnabled ? `${profile.label}：変更するにはDrive OFFにしてください。`
+      : drivingModeMessage || `${profile.label}：${profile.gearCount}速まで${profile.boostEnabled ? '＋ブースト' : '・ブーストなし'}。変更後は1速になります。`;
+    setText(drivingModeStatus, status);
+  }
+
+  function requestDrivingMode(mode) {
+    const profile = Object.hasOwn(drivingModes.profiles, mode) ? drivingModes.profiles[mode] : null;
+    if (!profile || driveRequested || rcDriveEnabled || pendingDrivingMode
+        || driveChannel?.readyState !== 'open' || !vehicleGameplay
+        || !drivingModes.parsePolicy(vehicleGameplay)
+        || performance.now() - vehicleGameplay.receivedAt >= 1500) return;
+    if (getDrivingProfile().id === mode) return;
+    pendingDrivingMode = mode;
+    drivingModeMessage = '';
+    try {
+      driveChannel.send(`DRIVE_MODE:${mode}`);
+      drivingModeRequestTimer = window.setTimeout(() => {
+        clearDrivingModeRequest();
+        drivingModeMessage = '変更を確認できませんでした。Drive OFFと接続状態を確認してください。';
+        updateDrivingModeUi();
+        updateDriveToggleUi();
+      }, 2500);
+    } catch (error) {
+      clearDrivingModeRequest();
+      drivingModeMessage = 'モードを送信できませんでした。接続状態を確認してください。';
+      recordEvent('driving mode send failed', error.message || String(error));
+    }
+    updateDrivingModeUi();
+    updateDriveToggleUi();
+  }
+
   function updateGearUi() {
+    updateDrivingModeUi();
+    updateDriveToggleUi();
+    const profile = getDrivingProfile();
     const throttleMin = getThrottleGearMin();
     const throttleMax = getThrottleGearMax();
     throttleInput.min = String(throttleMin);
@@ -5731,8 +5956,10 @@
     }
     for (const button of gearButtons) {
       const gear = Number(button.dataset.gear);
-		const boostGear = gear === 4;
-		button.hidden = gear > 4;
+		const boostGear = profile.boostEnabled && gear === 4;
+		button.hidden = gear > profile.gearCount && !boostGear;
+		button.classList.toggle('gear-button-boost', boostGear);
+		button.setAttribute('aria-label', boostGear ? 'Activate boost gear 4' : `Gear ${gear}`);
 		button.classList.toggle('is-ready', boostGear && vehicleGameplay?.boostState === 'ready');
 		button.setAttribute('aria-pressed', boostGear
 			? String(vehicleGameplay?.boostState === 'active')
@@ -5746,6 +5973,7 @@
   }
 
   function isDriveUiVisible() {
+    if (LOCAL_DUMMY_PLUG) return true;
     if (DRIVE_UI_TEST_MODE) {
       return true;
     }
@@ -5765,11 +5993,11 @@
     snapshot = getCurrentEscSnapshot(),
     driveUiVisible = isDriveUiVisible(),
   ) {
-    if (!vehicleStatusCluster) return;
+    if (!vehicleTelemetryReadings) return;
     const hasEscTelemetry = Boolean(snapshot?.state?.esc);
     const hidden = !(driveUiVisible || hasEscTelemetry);
-    if (vehicleStatusCluster.hidden !== hidden) {
-      vehicleStatusCluster.hidden = hidden;
+    if (vehicleTelemetryReadings.hidden !== hidden) {
+      vehicleTelemetryReadings.hidden = hidden;
     }
   }
 
@@ -5826,7 +6054,15 @@
   }
 
   function renderDriveHud() {
-    if (DRIVE_UI_TEST_MODE) {
+    const simulated = LOCAL_DUMMY_PLUG
+      ? window.MomoDummyPlugDisplay?.appliedControls(simulationHudSnapshot, Date.now()) : null;
+    const inputKnown = !LOCAL_DUMMY_PLUG || Boolean(simulated);
+    if (LOCAL_DUMMY_PLUG) {
+      driveHudState.steering = simulated?.steering ?? 0;
+      driveHudState.throttle = simulated?.throttle ?? 0;
+      driveHudState.brake = simulated?.brake ?? 0;
+      setDatasetIfChanged(driveHud, 'inputState', inputKnown ? 'applied' : 'unknown');
+    } else if (DRIVE_UI_TEST_MODE) {
       driveHudState.steering = Math.max(-1, Math.min(1, DRIVE_UI_TEST_STEERING));
       driveHudState.throttle = Math.max(0, Math.min(1, DRIVE_UI_TEST_THROTTLE));
       driveHudState.brake = Math.max(0, Math.min(1, DRIVE_UI_TEST_BRAKE));
@@ -5841,8 +6077,9 @@
     const brakePercent = Math.round(brake * 100);
     const displayedGear = vehicleGameplay?.boostState === 'active' ? 4 : currentGear;
     const connected = dataChannel && dataChannel.readyState === 'open';
-    const imuDrive = imuDriveCalibration.snapshot();
+    const imuDrive = currentDriveCalibration();
     const renderKey = [
+      inputKnown,
       driveRequested,
       rcDriveEnabled,
       imuDrive.state,
@@ -5855,6 +6092,7 @@
       brake.toFixed(3),
       brakePercent,
       displayedGear,
+      getDrivingProfile().id,
       vehicleGameplay?.boostState || '',
       connected,
     ].join(':');
@@ -5863,14 +6101,12 @@
     }
     driveHudLastRenderKey = renderKey;
     if (driveHudMode) {
-      setText(driveHudMode, getDriveModeLabel(imuDrive));
+      setText(driveHudMode, LOCAL_GRID_RETURN_INPUT ? getDriveModeLabel(imuDrive)
+        : LOCAL_DUMMY_PLUG ? (document.body.classList.contains('dummy-plug-grid-return') ? '手動移動 / グリッド帰還' : 'DUMMY PLUG · 適用出力') : getDriveModeLabel(imuDrive));
       setAttributeIfChanged(driveHudMode, 'aria-pressed', driveRequested ? 'true' : 'false');
     }
-    if (driveImuState) {
-      setText(driveImuState, getImuStateLabel(imuDrive));
-      setDatasetIfChanged(driveImuState, 'state', imuDrive.state);
-      setAttributeIfChanged(driveImuState, 'title', imuDrive.reason || imuDrive.state);
-    }
+    renderCockpitIndicator(driveImuState, describeImuIndicator(imuDrive));
+    updateFfbIndicator();
     if (driveHudSteeringMarker) {
       setStylePropertyIfChanged(driveHudSteeringMarker, 'left', steeringMarker);
     }
@@ -5882,23 +6118,24 @@
     }
     if (driveHudSteering) {
       const directionLabel = steeringDirection === 'left' ? 'L' : steeringDirection === 'right' ? 'R' : 'C';
-      setText(driveHudSteering, `${directionLabel} ${steeringPercent}%`);
+      setText(driveHudSteering, inputKnown ? `${directionLabel} ${steeringPercent}%` : '--');
     }
     setDriveHudLevel(driveHudThrottle, throttle);
     setDriveHudLevel(driveHudBrake, brake);
     if (driveHudThrottleValue) {
-      setText(driveHudThrottleValue, `${throttlePercent}%`);
+      setText(driveHudThrottleValue, inputKnown ? `${throttlePercent}%` : '--');
     }
     if (driveHudBrakeValue) {
-      setText(driveHudBrakeValue, `${brakePercent}%`);
+      setText(driveHudBrakeValue, inputKnown ? `${brakePercent}%` : '--');
     }
 		if (driveHudGear) {
       setAttributeIfChanged(driveHudGear, 'aria-label', `Throttle gear ${displayedGear}`);
     }
     for (const step of driveHudGearSteps) {
       const gear = Number(step.dataset.gear);
-			const boostGear = gear === 4;
-			const available = gear <= RC_GEAR_COUNT || boostGear;
+			const boostGear = getDrivingProfile().boostEnabled && gear === 4;
+			const available = gear <= getDrivingProfile().gearCount || boostGear;
+      setClassStateIfChanged(step, 'drive-gear-boost', boostGear);
       const hidden = !available;
       if (step.hidden !== hidden) step.hidden = hidden;
       setClassStateIfChanged(step, 'is-ready', boostGear && vehicleGameplay?.boostState === 'ready');
@@ -5912,12 +6149,14 @@
   }
 
   function setThrottleGear(gear) {
-		if (vehicleGameplay?.boostState === 'active') return;
-		if (Number(gear) === 4) {
+		if (pendingDrivingMode) return;
+    const action = drivingModes.gearAction(getDrivingProfile(), gear, vehicleGameplay?.boostState);
+    if (action === null) return;
+		if (action === 'boost') {
 			requestBoostActivation();
 			return;
 		}
-    const nextGear = Math.max(1, Math.min(RC_GEAR_COUNT, Number(gear) || 1));
+    const nextGear = action;
     if (nextGear === currentGear) {
       updateGearUi();
       return;
@@ -5941,7 +6180,8 @@
   }
 
 	function requestBoostActivation() {
-		if (currentGear !== RC_GEAR_COUNT || vehicleGameplay?.boostState !== 'ready'
+		if (!getDrivingProfile().boostEnabled || pendingDrivingMode
+      || currentGear !== RC_GEAR_COUNT || vehicleGameplay?.boostState !== 'ready'
 			|| !driveChannel || driveChannel.readyState !== 'open') {
 			recordEvent('boost', 'unavailable');
 			return false;
@@ -6065,7 +6305,7 @@
   function syncVirtualJoystickFromRcInputs() {
     if (
       activeRcJoystickPointerId !== null
-      || document.body.classList.contains('drive-ui')
+      || (document.body.classList.contains('drive-ui') && !compactPilotViewport.matches)
       || document.body.classList.contains('gamepad-controls-active')
     ) {
       return;
@@ -6151,7 +6391,58 @@
   }
 
   function sendCurrentRcCommand() {
-    sendCommand(rcDriveEnabled ? buildCommand() : 'S:1500,T:1500');
+    if (LOCAL_GRID_RETURN_INPUT) {
+      if (!rcDriveEnabled) return;
+      if (document.hidden || isMenuOpen()) { setDriveEnabled(false); return; }
+      if (!OPERATION_TUTORIAL) {
+        void window.MomoGridReturnDriveUi?.input({ steering: Number(steeringInput.value),
+          throttle: Number(throttleInput.value), capturedUnixMs: Date.now() });
+        return;
+      }
+      const sample = captureTutorialInput();
+      void Promise.resolve(window.MomoGridReturnDriveUi?.input({ steering: sample.steeringPwm,
+        throttle: sample.throttlePwm, capturedUnixMs: sample.capturedUnixMs })).then(accepted => {
+          if (accepted && sample.identity === tutorialIdentity()
+              && (!tutorialTx || sample.sequence > tutorialTx.sequence)) tutorialTx = sample;
+        });
+      return;
+    }
+    if (LOCAL_DUMMY_PLUG) return;
+    const sample = OPERATION_TUTORIAL && rcDriveEnabled ? captureTutorialInput() : null;
+    const sent = sendCommand(rcDriveEnabled ? buildCommand() : 'S:1500,T:1500');
+    if (sample && sent) tutorialTx = sample;
+  }
+
+  function tutorialIdentity() {
+    if (!rcDriveEnabled) return null;
+    if (LOCAL_GRID_RETURN_INPUT) {
+      const grant = window.MomoGridReturnDriveUi.snapshot().grant;
+      return grant ? [grant.runId, grant.boot, grant.generation, grant.requestId, grant.sourceId, grant.mapId, grant.epoch].join(':') : null;
+    }
+    return [getRelayDevice(), transportGeneration, tutorialDriveSerial].join(':');
+  }
+
+  function captureTutorialInput() {
+    const steeringPwm = Number(steeringInput.value), throttlePwm = Number(throttleInput.value);
+    return { identity: tutorialIdentity(), sequence: ++tutorialTxSequence, capturedUnixMs: Date.now(),
+      steeringPwm, throttlePwm, steering: (steeringPwm - 1500) / 500, throttle: (throttlePwm - 1500) / 500, gear: currentGear };
+  }
+
+  function readOperationTutorial() {
+    const base = { driveAllowed: rcDriveEnabled && !document.hidden && !isMenuOpen(), driveRequested,
+      identity: tutorialIdentity(), sample: tutorialTx };
+    if (LOCAL_GRID_RETURN_INPUT) {
+      const v = window.MomoGridReturnDriveUi.inputState(), a = v.control?.actuator, grant = window.MomoGridReturnDriveUi.snapshot().grant;
+      const same = grant && a && a.generation === grant.generation && a.missionId === grant.requestId
+        && a.authorityKind === 'manual' && v.control.state === 'manual'
+        && ['sourceId', 'mapId', 'epoch'].every(k => v.position?.[k] === grant[k]);
+      return { ...base, reason: window.MomoGridReturnDriveUi.snapshot().phase === 'returning' ? 'returning' : '',
+        videoFresh: v.videoFresh, transportFresh: Boolean(same), evidence: 'simulated_applied', inputConfirmed: Boolean(same && tutorialTx
+          && a.actualSteering === tutorialTx.steeringPwm && a.actualThrottle === tutorialTx.throttlePwm) };
+    }
+    const frameAt = Math.max(lastVideoFrameAt, lastDecodedFrameAt);
+    return { ...base, videoFresh: remoteVideo.videoWidth > 0 && frameAt > 0 && performance.now() - frameAt < 500,
+      transportFresh: isDataChannelOpen(), evidence: 'local_send', inputConfirmed: Boolean(tutorialTx) }; // No physical apply acknowledgement is claimed.
   }
 
   function cleanupDcPings(now) {
@@ -6201,6 +6492,7 @@
   }
 
   function getActiveGamepad() {
+    if (inputSetRuntime.active) return null;
     if (!GAMEPAD_ENABLED || !navigator.getGamepads) {
       return null;
     }
@@ -6212,10 +6504,11 @@
     const status = document.getElementById('pcInputStatus');
     if (status && status.textContent !== text) status.textContent = text;
     const save = document.getElementById('btnSavePcInput');
-    if (save) save.disabled = pcInputClient.state !== 'ready' || inputProfileSaveBusy || driveRequested;
+    if (save) save.disabled = (inputSetRuntime.active ? inputSetRuntime.client.state : pcInputClient.state) !== 'ready' || inputProfileSaveBusy || driveRequested;
   }
 
   function syncPcInputProfile() {
+    if (inputSetRuntime.active) return true; // V2 has its own validated store and device resolver.
     if (!GAMEPAD_ENABLED || calibrationState) return true;
     if (pcInputClient.state === 'loading' || pcInputClient.state === 'idle') {
       inputProfileBlockedReason = 'PC共通設定を確認中…';
@@ -6292,6 +6585,14 @@
 
   async function saveCurrentPcInput() {
     if (inputProfileSaveBusy || driveRequested || calibrationState) return;
+    if (inputSetRuntime.active) {
+      if (!inputSetRuntime.profile) { setPcInputStatus(inputSetRuntime.detail); return; }
+      inputProfileSaveBusy = true;
+      try { await inputSetRuntime.save(inputSetRuntime.profile); setPcInputStatus('入力セットをPC共通に保存しました。'); }
+      catch (error) { setPcInputStatus(`保存できませんでした: ${error.message}`); }
+      finally { inputProfileSaveBusy = false; }
+      return;
+    }
     inputProfileSaveBusy = true;
     setPcInputStatus('PC共通設定を保存中…');
     try {
@@ -6311,28 +6612,58 @@
     return { payload: stream.state, arrivalMs: stream.lastStateAt };
   }
 
-  function getDriveModeLabel(snapshot = imuDriveCalibration.snapshot()) {
+  function currentDriveCalibration() {
+    if (!LOCAL_GRID_RETURN_INPUT) return imuDriveCalibration.snapshot();
+    const value = window.MomoGridReturnDriveUi.snapshot();
+    return { ...value.calibration, driveRequested: ['stopping', 'claiming', 'calibrating', 'manual'].includes(value.phase),
+      driveAllowed: value.driveAllowed };
+  }
+
+  function getDriveModeLabel(snapshot = currentDriveCalibration()) {
     if (!snapshot.driveRequested) return 'DRIVE OFF';
     if (!snapshot.driveAllowed) return 'DRIVE PREPARING';
     return 'DRIVE ON';
   }
 
-  function getImuStateLabel(snapshot = imuDriveCalibration.snapshot()) {
+  function describeImuIndicator(snapshot) {
+    const reasons = {
+      telemetry_wait: 'IMUデータ待ち', telemetry_timeout: 'IMUデータ待ちがタイムアウト',
+      calibration_timeout: '校正がタイムアウト', telemetry_stale: 'IMUデータの更新停止',
+      telemetry_recovering: '同じ校正で通信の安定復帰を確認中', telemetry_resumed: '通信復帰・校正を継続',
+      unsupported: 'IMU校正機能に未対応', capability_lost: 'IMU校正機能を確認できなくなりました',
+      boot_changed: '車体が再起動しました', unstable: '姿勢が不安定', moving: '校正中に車体が動きました',
+      sensor_invalid: 'センサー値が不正', timeout: '車体側の校正がタイムアウト',
+      fused_value_missing: '校正済み加速度がありません', calibration_state_changed: '校正状態が変わりました',
+      test_mode: '表示テストモード',
+    };
+    const reason = reasons[snapshot.reason] || snapshot.reason || '原因不明';
     switch (snapshot.state) {
-      case imuDriveModule.STATES.WAITING:
-        return 'IMU WAITING';
-      case imuDriveModule.STATES.CALIBRATING:
-        return 'IMU CALIBRATING';
-      case imuDriveModule.STATES.READY:
-        return 'IMU READY';
-      case imuDriveModule.STATES.DEGRADED:
-        return 'IMU DEGRADED';
+      case 'waiting':
+        return { state: 'waiting', label: 'IMU データ待ち', detail: 'Drive開始準備中：IMUデータを待っています。走行・IMU効果はまだ有効になっていません。' };
+      case 'calibrating':
+        return { state: 'waiting', label: 'IMU 校正中', detail: 'Drive開始準備中：IMUを校正しています。車体を静止させてください。走行はまだ有効になっていません。' };
+      case 'ready':
+        return { state: 'ready', label: 'IMU 正常', detail: `${snapshot.reason === 'telemetry_resumed' ? 'IMU通信が復帰し、同じ校正で効果を再開しました。' : 'IMU校正完了。IMU効果を使用できます。'}FFB出力には別途Bridge接続が必要です。` };
+      case 'degraded':
+        if (snapshot.recoveryAllowed) return { state: 'warning', label: snapshot.recoveryPending ? 'IMU 復帰確認中' : 'IMU 通信待ち',
+          detail: `IMU効果は一時停止。走行は許可され、基本抵抗とRelayの衝撃通知は継続します。理由：${reason}。同じ校正の新鮮なデータが連続して戻れば自動復帰します。欠測中の古い加速度は使用しません。` };
+        return { state: 'warning', label: 'IMU 縮退', detail: `旋回・路面・荷重のIMU効果はOFFです。走行は許可され、基本抵抗とRelayの衝撃通知は継続します。理由：${reason}。復帰には停車後、Drive OFF→ONで再校正してください。` };
       default:
-        return 'IMU IDLE';
+        return { state: 'idle', label: 'IMU 待機', detail: 'Drive OFF：IMUの校正・効果は待機中です。正常な待機状態です。' };
     }
   }
 
   function handleImuDriveCalibrationChange(next, previous) {
+    console.info('IMU gate changed', { ...next, previousState: previous.state });
+    // IMU-only transitions must not clear held keys, restart RC TX or announce another Drive ON.
+    if (next.driveRequested === previous.driveRequested && next.driveAllowed === previous.driveAllowed) {
+      driveHudLastRenderKey = '';
+      updateDriveHud();
+      sendFfbState();
+      if (next.state !== previous.state || next.reason !== previous.reason)
+        recordEvent('imu drive', `${next.state}${next.reason ? ` ${next.reason}` : ''}`);
+      return;
+    }
     const previousEnabled = rcDriveEnabled;
     driveRequested = next.driveRequested;
     pressedControlKeys.clear();
@@ -6342,7 +6673,7 @@
       stopFfbOutput();
       cancelThrottleBrake();
       setNeutralCommand();
-      if (next.driveRequested && isDataChannelOpen()) {
+      if (next.driveRequested && (LOCAL_GRID_RETURN_INPUT || isDataChannelOpen())) {
         startRcTx();
       } else {
         stopRcTx();
@@ -6352,10 +6683,12 @@
       if (!previousEnabled) {
         setNeutralCommand();
         captureGamepadPedalIdle(getActiveGamepad());
+        tutorialDriveSerial++; tutorialTx = null;
       }
       rcDriveEnabled = true;
       ffbOutputEnabled = FFB_ENABLED && isDataChannelOpen();
-      if (isDataChannelOpen()) startRcTx();
+      if (LOCAL_GRID_RETURN_INPUT) startRcTx();
+      else if (isDataChannelOpen()) startRcTx();
     }
 
     btnDrive.textContent = next.driveAllowed
@@ -6389,15 +6722,28 @@
     }
   }
 
-  function setDriveEnabled(enabled) {
+  function setDriveEnabled(enabled, inputFrame = null) {
+    if (enabled && STANDBY_RETURN && (!standbyReturn || standbyReturn.snapshot().blocked)) return;
+    if (LOCAL_DUMMY_PLUG) {
+      if (!enabled) void window.MomoGridReturnDriveUi?.stop('viewer_safety_stop');
+      if (!enabled || !LOCAL_GRID_RETURN_INPUT) return;
+    }
     if (!enabled) {
       imuDriveCalibration.stop();
       return;
+    }
+    if (EXPERIENCE_DEMO && !experienceSession?.canDrive()) return;
+    if (pendingDrivingMode) return;
+    if (inputSetSetup?.active || inputSetRuntime.loading || (inputSetRuntime.active && (!GAMEPAD_ENABLED || document.hidden))) return;
+    if (inputSetRuntime.active) {
+      const frame = inputFrame || inputSetRuntime.read();
+      if (!frame?.ok || frame.stopRequired) { recordEvent('drive blocked', frame?.reason || 'input set changed'); return; }
     }
     if (inputProfileSaveBusy || !syncPcInputProfile()) {
       recordEvent('drive blocked', inputProfileBlockedReason || 'input profile save in progress');
       return;
     }
+    if (LOCAL_GRID_RETURN_INPUT) { void window.MomoGridReturnDriveUi.start(); return; }
     const latest = getFreshImuState();
     imuDriveCalibration.start(latest?.payload || null, latest?.arrivalMs, {
       bypass: DRIVE_UI_TEST_MODE,
@@ -6405,10 +6751,16 @@
   }
 
   function toggleDrive() {
+    if (LOCAL_GRID_RETURN_INPUT) {
+      if (driveRequested) void window.MomoGridReturnDriveUi.toggle();
+      else setDriveEnabled(true);
+      return;
+    }
     setDriveEnabled(!driveRequested);
   }
 
   function sendDriveState() {
+    if (LOCAL_DUMMY_PLUG) return;
     const line = rcDriveEnabled ? 'DRIVE:1' : 'DRIVE:0';
     const captureRunning = window.fpvCpuShadowCapture?.running === true;
     const attemptedAtMs = captureRunning ? performance.now() : null;
@@ -6541,6 +6893,7 @@
       cancelThrottleBrake();
     }
     setRcInputs(1500 + steeringOffset, 1500 + throttleOffset);
+    experienceSession?.sample({ steering: steeringOffset / 500, throttle: throttleOffset / 500 });
   }
 
   function applyDeadzone(value, deadzone) {
@@ -6688,6 +7041,38 @@
     if (!GAMEPAD_ENABLED) {
       return;
     }
+    if (inputSetSetup?.active) return;
+    if (inputSetRuntime.active) {
+      const frame = inputSetRuntime.read(); // Exactly one Gamepad API read for the complete set.
+      if (!frame?.ok || frame.stopRequired || document.hidden) {
+        if (driveRequested) setDriveEnabled(false);
+        lastGamepadStatus = frame?.reason || 'input set changed / hidden';
+        setPcInputStatus(lastGamepadStatus); updateControlUiMode(); return;
+      }
+      gamepadSeen = true; lastGamepadAt = performance.now();
+      const e = frame.edges;
+      if (e.ffbPresetButton) {
+        const bindings = inputSetRuntime.profile.bindings;
+        if (GAMEPAD_DRIVE_BUTTON_ENABLED && e.driveButton && driveRequested
+            && !window.MomoInputSet.sameBinding(bindings.driveButton, bindings.ffbPresetButton)) setDriveEnabled(false);
+        cycleFfbPreset(); return;
+      }
+      if (e.menuButton) { toggleMenu(); return; }
+      if (isMenuOpen()) return;
+      if (GAMEPAD_DRIVE_BUTTON_ENABLED && e.driveButton) toggleDrive();
+      if (e.paddleLeftButton) setThrottleGear(currentGear - 1);
+      if (e.paddleRightButton) setThrottleGear(currentGear + 1);
+      const {steering, throttle, brake} = frame.values;
+      if (rcDriveEnabled) {
+        cancelThrottleBrake();
+        setRcInputs(1500 + steering * RC_STEERING_THROW, brake > 0
+          ? 1500 - brake * (1500 - getThrottleGearMin()) : 1500 + throttle * (getThrottleGearMax() - 1500));
+        driveHudState.steering = steering * RC_STEERING_THROW / Math.max(1, Math.abs(RC_STEERING_THROW));
+        driveHudState.throttle = throttle; driveHudState.brake = brake;
+      }
+      lastGamepadStatus = `set:${inputSetRuntime.profile.name} s${steering.toFixed(2)} t${throttle.toFixed(2)} b${brake.toFixed(2)}`;
+      setPcInputStatus(`入力セットV2: ${inputSetRuntime.profile.name}`); updateControlUiMode(); return;
+    }
     if (!syncPcInputProfile()) return;
     const gamepad = calibrationState ? getCalibrationGamepad() : getActiveGamepad();
     if (!gamepad) {
@@ -6705,7 +7090,21 @@
       updateControlUiMode();
       return;
     }
-    if (gamepadInput.menuButton >= 0 && getGamepadButtonRisingEdge(gamepad, gamepadInput.menuButton)) {
+    // Sample all edges before handling a modal so held or shared buttons cannot
+    // turn into a delayed Drive/Gear/Menu action after the modal closes.
+    const byIndex = new Map();
+    const edge = index => {
+      if (index < 0) return false;
+      if (!byIndex.has(index)) byIndex.set(index, getGamepadButtonRisingEdge(gamepad, index));
+      return byIndex.get(index);
+    };
+    const e = { menu: edge(gamepadInput.menuButton), drive: edge(gamepadInput.driveButton),
+      left: edge(gamepadInput.paddleLeftButton), right: edge(gamepadInput.paddleRightButton), ffb: edge(gamepadInput.ffbPresetButton) };
+    if (e.ffb) {
+      if (GAMEPAD_DRIVE_BUTTON_ENABLED && e.drive && driveRequested && gamepadInput.driveButton !== gamepadInput.ffbPresetButton) setDriveEnabled(false);
+      cycleFfbPreset(); return;
+    }
+    if (e.menu) {
       toggleMenu();
       return;
     }
@@ -6713,23 +7112,16 @@
       updateControlUiMode();
       return;
     }
-    if (GAMEPAD_DRIVE_BUTTON_ENABLED && getGamepadButtonRisingEdge(gamepad, gamepadInput.driveButton)) {
+    if (GAMEPAD_DRIVE_BUTTON_ENABLED && e.drive) {
       toggleDrive();
     }
-    if (getGamepadButtonRisingEdge(gamepad, gamepadInput.paddleLeftButton)) {
+    if (e.left) {
       setThrottleGear(currentGear - 1);
       recordEvent('gamepad paddle', 'left');
     }
-    if (getGamepadButtonRisingEdge(gamepad, gamepadInput.paddleRightButton)) {
-			if (currentGear >= RC_GEAR_COUNT) {
-				requestBoostActivation();
-			} else {
-				setThrottleGear(currentGear + 1);
-			}
+    if (e.right) {
+      setThrottleGear(currentGear + 1);
       recordEvent('gamepad paddle', 'right');
-    }
-    if (gamepadInput.ffbPresetButton >= 0 && getGamepadButtonRisingEdge(gamepad, gamepadInput.ffbPresetButton)) {
-      cycleFfbPreset();
     }
     if (rcDriveEnabled) {
       applyGamepadCommand(gamepad);
@@ -6747,6 +7139,8 @@
   }
 
   function onControlKeyDown(event) {
+    if (EXPERIENCE_DEMO && event.code === 'KeyM') return;
+    if (inputSetSetup?.active) return;
     if (isTextEditingTarget(event.target) || event.repeat) {
       return;
     }
@@ -6779,6 +7173,11 @@
       return;
     }
     if (!rcDriveEnabled || isMenuOpen()) {
+      return;
+    }
+    if (OPERATION_TUTORIAL && LOCAL_GRID_RETURN_INPUT && ['KeyQ', 'KeyE'].includes(event.code)) {
+      event.preventDefault();
+      if (!event.repeat) setThrottleGear(currentGear + (event.code === 'KeyE' ? 1 : -1));
       return;
     }
     const key = getControlKey(event.code);
@@ -7261,24 +7660,24 @@
     raceChannel = null;
 		raceAudioChannel = null;
     driveChannel = null;
+    clearDrivingModeRequest();
+    drivingModeMessage = '';
+    vehicleGameplay = null;
+    syncVehicleResourceVisibility();
+    currentGear = 1;
+    updateGearUi();
     eventsChannel = null;
     audioSender = null;
     peerConnection = null;
     ws = null;
     candidates = [];
     hasReceivedSdp = false;
-    lastStatsSampleAt = 0;
-    lastBytesReceived = 0;
-    lastPacketsReceived = 0;
-    lastPacketsLost = 0;
-    lastFramesDropped = 0;
-    lastJitterBufferDelay = 0;
-    lastJitterBufferEmittedCount = 0;
-    lastTotalProcessingDelay = 0;
-    lastFramesDecoded = 0;
+    receiverMetrics.reset();
+    receiverMetricsPeer = null;
     lastWebRtcStatsSnapshot = null;
     lastDecodedFrameAt = 0;
-    decodedFrameHistory = [];
+    clearReceiverMetrics();
+    resetRenderFpsWindow();
     remoteVideo.pause();
     remoteVideo.srcObject = null;
 		remoteRaceAudio.pause();
@@ -7407,7 +7806,7 @@
     return isAyameSignaling() ? AYAME_SIGNALING_URL : createWebSocketUrl();
   }
 
-  function sendM5AudioSubscription(enabled = m5AudioPlayer?.snapshot().enabled === true) {
+  function sendM5AudioSubscription(enabled = m5AudioPlayer?.snapshot().requestedEnabled === true) {
     if (!usesRelayTransport() || ws?.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: 'm5-audio-subscription', data: enabled ? '1' : '0' }));
   }
@@ -7860,6 +8259,10 @@
         driveChannel.onmessage = null;
       }
       driveChannel = channel;
+      driveChannel.onmessage = event => {
+        if (STANDBY_RETURN && event.data === 'STANDBY_CAPABLE:1' && channel === driveChannel)
+          channel.fpvStandbyCapable = true;
+      };
       driveChannel.onopen = () => {
         recordEvent('drive dc open');
         sendDriveState();
@@ -8118,206 +8521,93 @@
     }, 500);
   }
 
+  function renderReceiverMetrics(value) {
+    const labels = FpvVideoReceiverMetrics.labels(value);
+    setText(netState, labels.net);
+    setText(jitterState, labels.jitter);
+    setText(rttState, labels.rtt);
+    setText(latencyState, labels.processing);
+    setText(dropState, labels.dropped);
+    setText(bufferState, labels.buffer);
+    setText(decodeTimeState, labels.decode);
+    setText(packetLossState, labels.loss);
+    setText(packetLostTotalState, labels.lostTotal);
+    updateDecodedFps(value?.decodedFps ?? null);
+  }
+
+  function clearReceiverMetrics() {
+    receiverMetrics.reset();
+    lastWebRtcStatsSnapshot = null;
+    renderReceiverMetrics(null);
+  }
+
   async function sampleWebRtcStats() {
-    if (!peerConnection) {
-      setText(netState, '0kbps');
-      setText(jitterState, '0ms');
-      setText(rttState, 'n/a');
-      setText(latencyState, 'n/a');
-      updateDecodedFps(0);
-      decodedFrameHistory = [];
+    const peer = peerConnection;
+    if (!peer) {
+      clearReceiverMetrics();
       return;
     }
-
-    const stats = await peerConnection.getStats();
-    let inboundVideo = null;
-    let selectedPair = null;
-    stats.forEach((report) => {
-      if (report.type === 'inbound-rtp' && report.kind === 'video') {
-        inboundVideo = report;
-      }
-      if (report.type === 'transport' && report.selectedCandidatePairId) {
-        selectedPair = stats.get(report.selectedCandidatePairId);
-      }
-      if (report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded') {
-        selectedPair = report;
-      }
-    });
-    if (!inboundVideo) {
+    if (statsRequestPeer === peer) {
+      lastWebRtcStatsSnapshot = null;
+      renderReceiverMetrics(null);
       return;
     }
-
-    const now = performance.now();
-    const bytesReceived = inboundVideo.bytesReceived || 0;
-    const packetsReceived = inboundVideo.packetsReceived || 0;
-    const packetsLost = inboundVideo.packetsLost || 0;
-    const framesDropped = inboundVideo.framesDropped || 0;
-    const jitterBufferDelay = Number.isFinite(inboundVideo.jitterBufferDelay)
-      ? inboundVideo.jitterBufferDelay
-      : null;
-    const jitterBufferEmittedCount = Number.isFinite(inboundVideo.jitterBufferEmittedCount)
-      ? inboundVideo.jitterBufferEmittedCount
-      : null;
-    const totalProcessingDelay = Number.isFinite(inboundVideo.totalProcessingDelay)
-      ? inboundVideo.totalProcessingDelay
-      : null;
-    const framesDecoded = Number.isFinite(inboundVideo.framesDecoded)
-      ? inboundVideo.framesDecoded
-      : null;
-    lastWebRtcStatsSnapshot = {
-      sampled_at_performance_ms: now,
-      inbound_video: {
-        bytes_received: bytesReceived,
-        packets_received: packetsReceived,
-        packets_lost: packetsLost,
-        frames_decoded: framesDecoded,
-        frames_dropped: framesDropped,
-        jitter_s: Number.isFinite(inboundVideo.jitter)
-          ? inboundVideo.jitter
-          : null,
-        jitter_buffer_delay_s: jitterBufferDelay,
-        jitter_buffer_emitted_count: jitterBufferEmittedCount,
-        total_processing_delay_s: totalProcessingDelay,
-      },
-      selected_candidate_pair: selectedPair
-        ? {
-          current_round_trip_time_s: Number.isFinite(selectedPair.currentRoundTripTime)
-            ? selectedPair.currentRoundTripTime
+    if (receiverMetricsPeer !== peer) {
+      clearReceiverMetrics();
+      receiverMetricsPeer = peer;
+    }
+    statsRequestPeer = peer;
+    try {
+      const stats = await peer.getStats();
+      if (peer !== peerConnection) return;
+      const now = performance.now();
+      const value = receiverMetrics.sample(stats, now);
+      if (!value) {
+        lastWebRtcStatsSnapshot = null;
+        renderReceiverMetrics(null);
+        return;
+      }
+      const inboundVideo = value.inbound;
+      const selectedPair = value.pair;
+      const metricNumber = (number) => Number.isFinite(number) ? number : null;
+      lastWebRtcStatsSnapshot = {
+        sampled_at_performance_ms: now,
+        inbound_video: {
+          bytes_received: metricNumber(inboundVideo.bytesReceived),
+          packets_received: metricNumber(inboundVideo.packetsReceived),
+          packets_lost: metricNumber(inboundVideo.packetsLost),
+          frames_decoded: metricNumber(inboundVideo.framesDecoded),
+          frames_dropped: metricNumber(inboundVideo.framesDropped),
+          jitter_s: Number.isFinite(inboundVideo.jitter)
+            ? inboundVideo.jitter
             : null,
-        }
-        : null,
-      note: 'raw cumulative stats; not glass-to-glass latency',
-    };
-
-    if (lastStatsSampleAt === 0) {
-      lastStatsSampleAt = now;
-      lastBytesReceived = bytesReceived;
-      lastPacketsReceived = packetsReceived;
-      lastPacketsLost = packetsLost;
-      lastFramesDropped = framesDropped;
-      lastJitterBufferDelay = jitterBufferDelay || 0;
-      lastJitterBufferEmittedCount = jitterBufferEmittedCount || 0;
-      lastTotalProcessingDelay = totalProcessingDelay || 0;
-      lastFramesDecoded = framesDecoded || 0;
-      lastDecodedFrameAt = framesDecoded && framesDecoded > 0 ? now : 0;
-      decodedFrameHistory = framesDecoded === null ? [] : [{ now, framesDecoded }];
-      return;
+          jitter_buffer_delay_s: metricNumber(inboundVideo.jitterBufferDelay),
+          jitter_buffer_emitted_count: metricNumber(inboundVideo.jitterBufferEmittedCount),
+          total_decode_time_s: metricNumber(inboundVideo.totalDecodeTime),
+          total_processing_delay_s: metricNumber(inboundVideo.totalProcessingDelay),
+        },
+        selected_candidate_pair: selectedPair
+          ? {
+            current_round_trip_time_s: Number.isFinite(selectedPair.currentRoundTripTime)
+              ? selectedPair.currentRoundTripTime
+              : null,
+          }
+          : null,
+        note: 'raw cumulative stats; not glass-to-glass latency',
+      };
+      if (value.framesAdvanced) lastDecodedFrameAt = now;
+      renderReceiverMetrics(value);
+    } catch (error) {
+      if (peer === peerConnection) clearReceiverMetrics();
+      throw error;
+    } finally {
+      if (statsRequestPeer === peer) statsRequestPeer = null;
     }
-
-    const elapsedSeconds = Math.max((now - lastStatsSampleAt) / 1000, 0.001);
-    const bitrateKbps =
-      Math.max(0, ((bytesReceived - lastBytesReceived) * 8) / elapsedSeconds / 1000);
-    const receivedDelta = Math.max(0, packetsReceived - lastPacketsReceived);
-    const lostDelta = Math.max(0, packetsLost - lastPacketsLost);
-    const totalDelta = receivedDelta + lostDelta;
-    const lossPercent = totalDelta > 0 ? (lostDelta * 100) / totalDelta : 0;
-    const jitterMs = Math.max(0, (inboundVideo.jitter || 0) * 1000);
-    const droppedDelta = Math.max(0, framesDropped - lastFramesDropped);
-    const totalLossPercent =
-      packetsReceived + packetsLost > 0 ? (packetsLost * 100) / (packetsReceived + packetsLost) : 0;
-    const rttMs = selectedPair && Number.isFinite(selectedPair.currentRoundTripTime)
-      ? selectedPair.currentRoundTripTime * 1000
-      : null;
-    const jitterBufferDelayDelta = jitterBufferDelay === null
-      ? null
-      : jitterBufferDelay - lastJitterBufferDelay;
-    const jitterBufferEmittedDelta = jitterBufferEmittedCount === null
-      ? null
-      : jitterBufferEmittedCount - lastJitterBufferEmittedCount;
-    const processingDelayDelta = totalProcessingDelay === null
-      ? null
-      : totalProcessingDelay - lastTotalProcessingDelay;
-    const framesDecodedDelta = framesDecoded === null
-      ? null
-      : framesDecoded - lastFramesDecoded;
-    if (framesDecodedDelta !== null && framesDecodedDelta > 0) {
-      lastDecodedFrameAt = now;
-    }
-    const decodedFps = updateDecodedFrameHistory(now, framesDecoded);
-    const playoutDelayMs =
-      jitterBufferDelayDelta !== null &&
-      jitterBufferEmittedDelta !== null &&
-      jitterBufferEmittedDelta > 0
-        ? (jitterBufferDelayDelta / jitterBufferEmittedDelta) * 1000
-        : null;
-    const decodeDelayMs =
-      processingDelayDelta !== null &&
-      framesDecodedDelta !== null &&
-      framesDecodedDelta > 0
-        ? (processingDelayDelta / framesDecodedDelta) * 1000
-        : null;
-    const estimatedDelayParts = [];
-    if (rttMs !== null) {
-      estimatedDelayParts.push(rttMs / 2);
-    }
-    if (playoutDelayMs !== null) {
-      estimatedDelayParts.push(playoutDelayMs);
-    }
-    if (decodeDelayMs !== null) {
-      estimatedDelayParts.push(decodeDelayMs);
-    }
-    const estimatedDelayMs = estimatedDelayParts.length > 0
-      ? estimatedDelayParts.reduce((sum, value) => sum + value, 0)
-      : null;
-
-    setText(netState, `${bitrateKbps.toFixed(0)}kbps ${lossPercent.toFixed(1)}%`);
-    if (decodedFps !== null) {
-      updateDecodedFps(decodedFps);
-    }
-    setText(jitterState, `${jitterMs.toFixed(1)}ms d${droppedDelta}`);
-    setText(rttState, rttMs === null ? 'n/a' : `${rttMs.toFixed(1)}ms`);
-    setText(latencyState, formatLatency(estimatedDelayMs, playoutDelayMs, decodeDelayMs));
-    setText(dropState, `${framesDropped} L${packetsLost} ${totalLossPercent.toFixed(1)}%`);
-
-    lastStatsSampleAt = now;
-    lastBytesReceived = bytesReceived;
-    lastPacketsReceived = packetsReceived;
-    lastPacketsLost = packetsLost;
-    lastFramesDropped = framesDropped;
-    lastJitterBufferDelay = jitterBufferDelay || 0;
-    lastJitterBufferEmittedCount = jitterBufferEmittedCount || 0;
-    lastTotalProcessingDelay = totalProcessingDelay || 0;
-    lastFramesDecoded = framesDecoded || 0;
-  }
-
-  function formatLatency(estimatedDelayMs, playoutDelayMs, decodeDelayMs) {
-    if (estimatedDelayMs === null) {
-      return 'n/a';
-    }
-    const parts = [`~${estimatedDelayMs.toFixed(0)}ms`];
-    if (playoutDelayMs !== null) {
-      parts.push(`buf${playoutDelayMs.toFixed(0)}`);
-    }
-    if (decodeDelayMs !== null) {
-      parts.push(`dec${decodeDelayMs.toFixed(0)}`);
-    }
-    return parts.join(' ');
-  }
-
-  function updateDecodedFrameHistory(now, framesDecoded) {
-    if (framesDecoded === null) {
-      return null;
-    }
-    decodedFrameHistory.push({ now, framesDecoded });
-    const cutoff = now - 3500;
-    while (decodedFrameHistory.length > 2 && decodedFrameHistory[0].now < cutoff) {
-      decodedFrameHistory.shift();
-    }
-    const first = decodedFrameHistory[0];
-    const last = decodedFrameHistory[decodedFrameHistory.length - 1];
-    if (!first || !last || first === last) {
-      return null;
-    }
-    const elapsedSeconds = (last.now - first.now) / 1000;
-    const frameDelta = last.framesDecoded - first.framesDecoded;
-    if (elapsedSeconds <= 0 || frameDelta < 0) {
-      return null;
-    }
-    return frameDelta / elapsedSeconds;
   }
 
   function startStatsMonitor() {
     window.setInterval(() => {
+      sampleRenderFps(performance.now());
       sampleWebRtcStats().catch((error) => {
         console.warn('getStats failed:', error);
       });
@@ -8546,6 +8836,7 @@
   }
 
   function startCalibrationWizard() {
+    if (inputSetRuntime.active) { inputSetSetup.open(); return; }
     if (inputProfileSaveBusy) return;
     const gamepad = getCalibrationGamepad();
     menuGrid.hidden = true;
@@ -8934,9 +9225,20 @@
     window.addEventListener('pointerup', onVirtualJoystickPointerEnd);
     window.addEventListener('pointercancel', onVirtualJoystickPointerEnd);
   }
-  btnDrive.addEventListener('click', toggleDrive);
+  btnDrive.addEventListener('click', () => toggleDrive());
+  inputSetSetup = window.MomoInputSetSetup.create({ runtime: inputSetRuntime,
+    onOpen: () => { setDriveEnabled(false); setMenuOpen(false); }, legacyMapping: () => GAMEPAD_PROFILE });
+  document.getElementById('btnInputSetCalibration')?.addEventListener('click', () => inputSetSetup.open());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && inputSetRuntime.active) { setDriveEnabled(false); inputSetRuntime.resetEdges(); }
+  });
+  for (const event of ['gamepadconnected', 'gamepaddisconnected']) window.addEventListener(event, e => {
+    if (inputSetRuntime.active && inputSetRuntime.usesDevice(e.gamepad)) {
+      setDriveEnabled(false); inputSetRuntime.resetEdges();
+    }
+  });
   if (driveHudMode) {
-    driveHudMode.addEventListener('click', toggleDrive);
+    driveHudMode.addEventListener('click', () => toggleDrive());
   }
   if (driveHudConnection) {
     driveHudConnection.addEventListener('click', disconnect);
@@ -9002,12 +9304,18 @@
     if (!m5AudioPlayer) {
       return;
     }
-    const accepted = await applyM5AudioPreference(!m5AudioPlayer.snapshot().enabled, true);
+    const accepted = await applyM5AudioPreference(!m5AudioPreferredEnabled, true);
     if (!accepted) {
       recordEvent('m5 audio unavailable');
     }
   });
-  document.addEventListener('click', retryPreferredM5Audio);
+  btnM5AudioStart?.addEventListener('click', retryPreferredM5Audio);
+  for (const eventType of ['pointerdown', 'touchend', 'keydown', 'click']) {
+    document.addEventListener(eventType, retryPreferredM5Audio, { capture: true });
+  }
+  for (const button of drivingModeButtons) {
+    button.addEventListener('click', () => requestDrivingMode(button.dataset.drivingMode));
+  }
   btnMic?.addEventListener('click', toggleMic);
   micVolumeInput?.addEventListener('input', () => setMicVolume());
   btnDebug.addEventListener('click', toggleDebugOsd);
@@ -9038,9 +9346,11 @@
     getCaptureSnapshot: () => ({
       build_id: PILOT_BUILD_ID,
       variant: 'relay-pilot',
+      operation_tutorial: operationTutorial?.snapshot() || null,
+      standby_return: standbyReturn?.snapshot() || null,
       drive_enabled: rcDriveEnabled,
       drive_requested: driveRequested,
-      imu_drive: imuDriveCalibration.snapshot(),
+      imu_drive: currentDriveCalibration(),
       last_command: lastRcCommand,
       command_line: `${lastRcCommand}\n`,
       data_channel_state: dataChannel?.readyState || 'closed',
@@ -9060,6 +9370,7 @@
       },
     }),
     getDiagnostics: () => ({
+      inputSet: inputSetRuntime.snapshot(),
       reconnectCount,
       lastReconnectAt,
       lastReconnectReason,
@@ -9138,14 +9449,17 @@
   setAudioFilterEnabled(AUDIO_FILTER_DEFAULT);
   setRaceAnnouncementLanguage(raceAnnounceLanguage, false);
   m5AudioPlayer = window.MomoM5Audio?.createPlayer({ onState: updateM5AudioUi }) || null;
+  window.MomoM5Audio?.bindGainControl(m5AudioPlayer, document.getElementById('m5AudioGain'));
   updateM5AudioUi();
   void applyM5AudioPreference().then((accepted) => {
-    if (m5AudioPlayer && m5AudioPreferredEnabled && !accepted) {
+    if (!accepted) {
+      recordEvent('m5 audio unavailable');
+    } else if (m5AudioPlayer?.snapshot().waitingForInteraction) {
       recordEvent('m5 audio waiting for user interaction');
     }
   });
   applyMediaControlsVisibility();
-  setElementHidden(btnCarSelect, !GARAGE_AVAILABLE);
+  setElementHidden(btnCarSelect, !GARAGE_AVAILABLE || LOCAL_DUMMY_PLUG);
   window.momoRaceHud = {
     setState: setRaceState,
     reset: () => setRaceState({ reset: true }),
@@ -9227,6 +9541,7 @@
   startRaceCourseMapAnimation();
   window.setInterval(() => {
     renderPitStopwatch();
+    updateDrivingModeUi();
     if (
       raceState.clockRunning
       || raceState.phaseCode === 'countdown'
@@ -9264,6 +9579,7 @@
     }
   });
   window.addEventListener('pagehide', () => {
+    localizationMap?.stop();
     vehicleResourceResizeObserver?.disconnect();
     if (vehicleResourceLayoutFrame !== null) window.cancelAnimationFrame(vehicleResourceLayoutFrame);
     if (driveHudRenderFrame !== null) window.cancelAnimationFrame(driveHudRenderFrame);
@@ -9292,17 +9608,22 @@
 		const boost = Math.max(0, Math.min(100, DRIVE_UI_TEST_BOOST));
 		const boostState = ['charging', 'ready', 'active'].includes(DRIVE_UI_TEST_BOOST_STATE)
 			? DRIVE_UI_TEST_BOOST_STATE : 'charging';
+		const testBoostEnabled = getBooleanParam('boostEnabledUiTest', true);
 		applyVehicleGameplay(`VGS:1,${JSON.stringify({
+			damageEnabled: getBooleanParam('damageEnabledUiTest', true),
+			fuelConsumptionEnabled: getBooleanParam('fuelEnabledUiTest', true),
 			hp,
 			speedCap: 1,
 			mode: vehicleHealthModeForUiTest(hp),
 			fuel,
 			fuelState: fuel <= 0 ? 'empty' : fuel <= 20 ? 'low' : 'normal',
-			boost,
-			boostState,
-			boostRemainingMs: boostState === 'active' ? 1800 : 0,
-			gear: boostState === 'active' ? 4 : 3,
-			normalGearMax: 3,
+			boost: testBoostEnabled ? boost : 0,
+			boostState: testBoostEnabled ? boostState : 'charging',
+			boostRemainingMs: testBoostEnabled && boostState === 'active' ? 1800 : 0,
+			gear: testBoostEnabled && boostState === 'active' ? 4 : 3,
+			normalGearMax: testBoostEnabled ? 3 : 5,
+			drivingMode: testBoostEnabled ? 'normal' : 'expert',
+			boostEnabled: testBoostEnabled,
 		})}`);
 		if (DRIVE_UI_TEST_PIT) {
 			const serverTimeMs = Date.now();

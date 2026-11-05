@@ -58,7 +58,7 @@
       inputProfileKey: profile.key };
   }
 
-  function rpc(url, request, responseType, timeoutMs = 1800) {
+  function rpc(url, request, responseType, timeoutMs = 1800, feature = 'inputProfilesV1') {
     return new Promise((resolve, reject) => {
       let socket, timer, done = false;
       const finish = (error, value) => {
@@ -80,7 +80,7 @@
             if (typeof event.data !== 'string' || event.data.length > 256 * 1024) throw new Error('Bridge応答が不正です。');
             const message = JSON.parse(event.data);
             if (message.type === 'helloAck') {
-              if (!message.features?.includes('inputProfilesV1')) {
+              if (!message.features?.includes(feature)) {
                 finish(new Error('PC共通保存にはFFB Bridgeの更新が必要です。'));
               } else socket.send(JSON.stringify(request));
             } else if (message.type === 'error') {
@@ -137,5 +137,5 @@
     };
   }
 
-  window.MomoInputProfileBridge = { fields, normalizedId, keyFor, validate, fromMapping, apply, createClient };
+  window.MomoInputProfileBridge = { fields, normalizedId, keyFor, validate, fromMapping, apply, createClient, rpc };
 })();

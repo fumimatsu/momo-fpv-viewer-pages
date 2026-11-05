@@ -155,11 +155,12 @@
     const roundedLapTimeMs = Math.round(lapTimeMs);
     const bestLapMs = finiteNumber(input.bestLapMs);
     const overallBestLapMs = finiteNumber(input.overallBestLapMs);
-    const isBestLap = bestLapMs !== null && Math.round(bestLapMs) === roundedLapTimeMs;
-    const isOverallBest = overallBestLapMs !== null && Math.round(overallBestLapMs) === roundedLapTimeMs;
+    const reference = input.reference === true;
+    const isBestLap = !reference && bestLapMs !== null && Math.round(bestLapMs) === roundedLapTimeMs;
+    const isOverallBest = !reference && overallBestLapMs !== null && Math.round(overallBestLapMs) === roundedLapTimeMs;
     const achievement = String(input.achievement || '').trim().toLowerCase();
-    const isPersonalBestUpdate = achievement === 'personal_best';
-    const isOverallBestUpdate = achievement === 'overall_best';
+    const isPersonalBestUpdate = !reference && achievement === 'personal_best';
+    const isOverallBestUpdate = !reference && achievement === 'overall_best';
     const isFinalLap = input.finalLap === true;
     const language = normalizeRemoteLanguage(input.language);
     if (language === 'ja-JP') {
@@ -233,9 +234,12 @@
     const fieldSize = finiteNumber(input.fieldSize);
     const totalTimeMs = finiteNumber(input.totalTimeMs);
     const suppliedBestLapMs = finiteNumber(input.bestLapMs);
+    const eligibleLapTimes = (Array.isArray(input.laps) ? input.laps : [])
+      .filter((entry) => entry?.reference !== true)
+      .map((entry) => finiteNumber(entry?.timeMs)).filter((value) => value !== null && value > 0);
     const bestLapMs = suppliedBestLapMs !== null && suppliedBestLapMs > 0
       ? Math.round(suppliedBestLapMs)
-      : Math.min(...lapTimes);
+      : eligibleLapTimes.length ? Math.round(Math.min(...eligibleLapTimes)) : null;
     const averageLapMs = Math.round(
       lapTimes.reduce((total, lapTimeMs) => total + lapTimeMs, 0) / lapTimes.length,
     );

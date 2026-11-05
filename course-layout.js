@@ -2,6 +2,7 @@
   'use strict';
 
   const id = 'experience-v1';
+  const runtimeBase = typeof document !== 'undefined' ? document.currentScript?.src : null;
   const viewBox = '0 0 760 800';
   const pathD = `M476 144
     C555 144 617 177 646 222
@@ -70,6 +71,88 @@
     return svg;
   }
 
+  function coursePreset(data, expectedId) {
+    const finite = values => Array.isArray(values) && values.every(Number.isFinite);
+    const safePath = value => typeof value === 'string' && value.length > 0
+      && /^[MLCZQmlczq0-9eE.,+\-\s]+$/.test(value);
+    const bounds = data?.sectorBoundaries;
+    const backdrop = data?.backdrop;
+    if (data?.version !== 1 || data.id !== expectedId || data.presentationOnly !== true
+        || typeof data.label !== 'string' || !data.label || data.label.length > 80
+        || !/^0 0 [1-9]\d{1,3} [1-9]\d{1,3}$/.test(data.viewBox)
+        || !safePath(data.pathD) || !finite(bounds) || bounds.length !== 4
+        || bounds[0] !== 0 || bounds[3] !== 1 || !(bounds[1] > 0 && bounds[1] < bounds[2] && bounds[2] < 1)
+        || !backdrop || backdrop.transform !== 'translate(23 20) scale(2.8)'
+        || !['surfaceD', 'dividerD', 'pitD'].every(key => safePath(backdrop[key]))
+        || !finite(backdrop.pitRect) || backdrop.pitRect.length !== 4
+        || backdrop.pitRect.slice(2).some(value => value <= 0)
+        || !Array.isArray(backdrop.pitLabel) || backdrop.pitLabel.length !== 3
+        || !finite(backdrop.pitLabel.slice(0, 2)) || backdrop.pitLabel[2] !== 'PIT') {
+      throw new Error('Invalid course display preset.');
+    }
+    for (const [index, key] of ['start', 's1', 's2'].entries()) {
+      const boundary = data.boundaries?.[key];
+      if (!boundary || boundary.progress !== bounds[index]
+          || !finite(boundary.line) || boundary.line.length !== 4
+          || !Array.isArray(boundary.label) || boundary.label.length !== 3
+          || !finite(boundary.label.slice(0, 2)) || boundary.label[2] !== ['START', 'CP1', 'CP2'][index]
+          || !/^#[0-9a-f]{6}$/i.test(boundary.color)) throw new Error('Invalid course boundary.');
+    }
+    return Object.freeze({
+      id: data.id, label: data.label, viewBox: data.viewBox, pathD: data.pathD,
+      boundaries: data.boundaries, sectorBoundaries: Object.freeze([...bounds]),
+      applyToSvg(svg) {
+        if (!svg) throw new Error('Course layout SVG is required.');
+        const doc = svg.ownerDocument;
+        const make = (tag, attrs, parent) => {
+          const node = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+          for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+          parent.appendChild(node);
+          return node;
+        };
+        svg.querySelector('[data-course-backdrop]')?.remove();
+        const layer = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+        layer.setAttribute('data-course-backdrop', data.id);
+        layer.setAttribute('transform', backdrop.transform);
+        layer.setAttribute('aria-hidden', 'true');
+        svg.insertBefore(layer, svg.firstChild);
+        make('path', { d: backdrop.surfaceD, fill: '#28343a', 'fill-rule': 'evenodd', stroke: '#c9d2d6', 'stroke-width': 1.3 }, layer);
+        make('path', { d: backdrop.dividerD, fill: 'none', stroke: '#c9d2d6', 'stroke-width': 1.3 }, layer);
+        make('path', { d: backdrop.pitD, fill: 'none', stroke: '#79b6c5', 'stroke-width': 1, 'stroke-dasharray': '3 2' }, layer);
+        const [x, y, width, height] = backdrop.pitRect;
+        make('rect', { x, y, width, height, rx: 2, fill: '#f5c949', stroke: '#171e24', 'stroke-width': 1 }, layer);
+        const pitLabel = make('text', { x: backdrop.pitLabel[0], y: backdrop.pitLabel[1], fill: '#171e24', 'font-size': 13, 'font-family': 'sans-serif', 'font-weight': 800, 'text-anchor': 'middle' }, layer);
+        pitLabel.textContent = backdrop.pitLabel[2];
+        svg.setAttribute('viewBox', data.viewBox);
+        svg.setAttribute('aria-label', `${data.label}: START, CP1, CP2, PIT; estimated vehicle positions`);
+        svg.dataset.courseLayout = data.id;
+        for (const path of svg.querySelectorAll('[data-course-path]')) {
+          path.setAttribute('d', data.pathD);
+          if (!path.id) path.style.visibility = 'hidden';
+        }
+        for (const [key, boundary] of Object.entries(data.boundaries)) {
+          applyBoundary(svg, key, boundary);
+          const group = svg.querySelector(`[data-course-boundary="${key}"]`);
+          const label = group?.querySelector('text');
+          if (label) { label.style.fontSize = '36px'; label.style.fill = boundary.color; }
+          const line = group?.querySelector('.boundary-line');
+          if (line) line.style.stroke = boundary.color;
+        }
+        return svg;
+      },
+    });
+  }
+
+  async function load(requestedId = id) {
+    if (requestedId === id) return window.MomoCourseLayout;
+    if (requestedId !== 'tunneltokyo-sdk-20261023-24-v1') throw new Error('Unknown course layout.');
+    if (!runtimeBase) throw new Error('Course layout runtime URL is unavailable.');
+    const url = new URL(`./course-layout-${requestedId}.json`, runtimeBase);
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+    if (!response.ok) throw new Error('Course layout is unavailable.');
+    return coursePreset(await response.json(), requestedId);
+  }
+
   window.MomoCourseLayout = Object.freeze({
     id,
     viewBox,
@@ -77,5 +160,6 @@
     sectorBoundaries,
     boundaries,
     applyToSvg,
+    load,
   });
 })();

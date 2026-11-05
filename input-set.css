@@ -1,0 +1,14 @@
+.input-set-setup[hidden] { display: none !important; }
+.input-set-setup { position: fixed; inset: 0; z-index: 20000; background: #09111de8; color: #edf4ff; display: grid; place-items: center; padding: 20px; font: 16px/1.5 system-ui,sans-serif; }
+.input-set-panel { width: min(850px,100%); max-height: 92vh; overflow: auto; padding: 24px; border: 1px solid #52708c; border-radius: 16px; background: #122131; box-sizing: border-box; }
+.input-set-panel h2,.input-set-panel h3 { margin: 0 0 12px; }
+.input-set-panel p { margin: 10px 0; }
+.input-set-panel input,.input-set-panel select { color: #edf4ff; background: #1c3347; border: 1px solid #7899b8; padding: 8px; max-width: 100%; }
+.input-set-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; max-height: 220px; overflow: auto; padding: 12px; background: #09131d; }
+.input-set-panel .set-error { color: #ffc88f; min-height: 1.5em; }
+.input-set-panel .set-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.input-set-panel button { padding: 10px 16px; font: inherit; color: #edf4ff; background: #274761; border: 1px solid #7d9bb2; border-radius: 8px; cursor: pointer; opacity: 1; }
+.input-set-panel button:disabled { opacity: .45; cursor: default; }
+.input-set-panel button:focus-visible,.input-set-panel input:focus-visible,.input-set-panel select:focus-visible { outline: 3px solid #6fdbff; outline-offset: 2px; }
+.input-set-panel .set-record,.input-set-panel .set-save-pc { background: #126480; }
+.input-set-panel .set-storage { font-size: 13px; color: #b6c8d8; }

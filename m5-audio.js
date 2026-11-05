@@ -96,6 +96,9 @@
       this.context = null;
       this.outputGain = null;
       this.outputLevel = 1;
+      this.playbackGain = 1;
+      this.limiter = null;
+      this.requestedEnabled = false;
       this.enabled = false;
       this.bootId = '';
       this.lastSequence = null;
@@ -125,9 +128,14 @@
 
     snapshot() {
       return {
+        requestedEnabled: this.requestedEnabled,
         enabled: this.enabled,
+        waitingForInteraction: this.requestedEnabled && this.context?.state === 'suspended',
         contextState: this.context?.state || 'none',
         outputLevel: this.outputLevel,
+        playbackGain: this.playbackGain,
+        effectiveGain: this.outputLevel * this.playbackGain,
+        limiterActive: this.limiter !== null,
         received: this.received,
         invalid: this.invalid,
         gaps: this.gaps,
@@ -150,7 +158,8 @@
     }
 
     getStatus() {
-      return `${this.enabled ? (this.context?.state || 'starting') : 'off'} rx:${this.received} gap:${this.gaps} under:${this.underruns} bad:${this.invalid}`;
+      const state = this.requestedEnabled ? (this.enabled ? 'running' : (this.context?.state || 'unavailable')) : 'off';
+      return `${state} rx:${this.received} gap:${this.gaps} under:${this.underruns} bad:${this.invalid}`;
     }
 
     notify(force = false) {
@@ -160,8 +169,9 @@
       this.onState(this.snapshot(), this.getStatus());
     }
 
-    async setEnabled(enabled) {
+    setEnabled(enabled) {
       if (!enabled) {
+        this.requestedEnabled = false;
         this.enabled = false;
         this.cancelScheduledAudio();
         this.pending = [];
@@ -172,29 +182,84 @@
       }
       const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
       if (!AudioContextCtor) return false;
-      this.context = this.context || new AudioContextCtor({ sampleRate: SAMPLE_RATE });
-      if (!this.outputGain) {
-        this.outputGain = this.context.createGain();
-        this.outputGain.gain.value = this.outputLevel;
-        this.outputGain.connect(this.context.destination);
-      }
       try {
-        await this.context.resume();
+        if (!this.context || this.context.state === 'closed') {
+          const context = new AudioContextCtor({ sampleRate: SAMPLE_RATE });
+          const gain = context.createGain();
+          gain.gain.value = this.outputLevel * this.playbackGain;
+          const limiter = context.createDynamicsCompressor();
+          limiter.threshold.value = -3;
+          limiter.knee.value = 0;
+          limiter.ratio.value = 20;
+          limiter.attack.value = 0.003;
+          limiter.release.value = 0.1;
+          gain.connect(limiter);
+          limiter.connect(context.destination);
+          context.addEventListener('statechange', () => {
+            if (this.context === context) this.updatePlaybackState();
+          });
+          this.context = context;
+          this.outputGain = gain;
+          this.limiter = limiter;
+        }
       } catch (_) {
         this.notify(true);
         return false;
       }
-      this.enabled = this.context.state === 'running';
-      this.cancelScheduledAudio();
-      this.pending = [];
-      this.nextPlaybackTime = 0;
-      this.bufferLeadSeconds = 0;
+      // resume() may remain pending until user activation. Accept the ON request
+      // immediately so Relay can subscribe without waiting for playback permission.
+      this.requestedEnabled = true;
+      this.resumeFromInteraction();
+      return true;
+    }
+
+    resumeFromInteraction() {
+      if (!this.requestedEnabled || !this.context) return false;
+      const context = this.context;
+      if (context.state === 'running') {
+        this.updatePlaybackState();
+        return true;
+      }
+      try {
+        // Call synchronously within the gesture; a previous pending resume must
+        // not prevent a new call made with browser user activation.
+        Promise.resolve(context.resume()).then(() => {
+          if (this.context === context) this.updatePlaybackState();
+        }, () => {
+          if (this.context === context) this.updatePlaybackState();
+        });
+      } catch (_) {
+        this.updatePlaybackState();
+        return false;
+      }
+      this.updatePlaybackState();
+      return true;
+    }
+
+    updatePlaybackState() {
+      const enabled = this.requestedEnabled && this.context?.state === 'running';
+      if (this.enabled !== enabled) {
+        this.enabled = enabled;
+        this.cancelScheduledAudio();
+        this.pending = [];
+        this.nextPlaybackTime = 0;
+        this.bufferLeadSeconds = 0;
+      }
       this.notify(true);
-      return this.enabled;
     }
 
     setOutputGain(value, rampMs = 0) {
       this.outputLevel = clamp(Number(value) || 0, 0, 1);
+      this.applyOutputGain(rampMs);
+    }
+
+    setPlaybackGain(value) {
+      const gain = Number(value);
+      this.playbackGain = [1, 2, 4, 8].includes(gain) ? gain : 1;
+      this.applyOutputGain(80);
+    }
+
+    applyOutputGain(rampMs = 0) {
       if (!this.outputGain || !this.context) {
         this.notify(true);
         return;
@@ -203,7 +268,7 @@
       this.outputGain.gain.cancelScheduledValues(now);
       this.outputGain.gain.setValueAtTime(this.outputGain.gain.value, now);
       this.outputGain.gain.linearRampToValueAtTime(
-        this.outputLevel,
+        this.outputLevel * this.playbackGain,
         now + Math.max(0, Number(rampMs) || 0) / 1000,
       );
       this.notify(true);
@@ -384,5 +449,22 @@
     }
   }
 
-  window.MomoM5Audio = Object.freeze({ createPlayer: (options) => new Player(options), toText });
+  function bindGainControl(player, control, storage) {
+    if (!player || !control) return;
+    const key = 'momoM5AudioGain';
+    let gain = 1;
+    try {
+      storage = storage || window.localStorage;
+      gain = Number(storage?.getItem(key)) || 1;
+    } catch (_) { /* Storage may be blocked. */ }
+    player.setPlaybackGain(gain);
+    control.value = String(player.playbackGain);
+    control.addEventListener('change', () => {
+      player.setPlaybackGain(control.value);
+      control.value = String(player.playbackGain);
+      try { storage?.setItem(key, control.value); } catch (_) { /* Playback still works. */ }
+    });
+  }
+
+  window.MomoM5Audio = Object.freeze({ createPlayer: (options) => new Player(options), toText, bindGainControl });
 })();
