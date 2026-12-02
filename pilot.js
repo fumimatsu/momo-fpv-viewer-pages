@@ -11,7 +11,7 @@
   }
 
 
-  const PILOT_BUILD_ID = '20261105-osd-relay-fix';
+  const PILOT_BUILD_ID = '20261106-map-continuous-speed';
   // Match the compact CSS viewport, including phones rotated to landscape.
   const compactPilotViewport = window.matchMedia('(max-width: 720px), (max-width: 1024px) and (max-height: 600px)');
   const EXPERIENCE_DEMO = false;
@@ -7976,6 +7976,18 @@
         }
         break;
       case 'offer':
+        // A Relay that joins second can offer video without an SCTP transport.
+        // Leave the room so the returning Pilot can offer its control channels.
+        if (usesRelayTransport() && typeof message.sdp === 'string' && !/^m=application[ \t]/m.test(message.sdp)) {
+          const reason = 'relay offer missing data channels';
+          if (AUTO_RECONNECT) {
+            scheduleReconnect(reason);
+          } else {
+            disconnect();
+            recordEvent('offer rejected', reason);
+          }
+          return;
+        }
         setOfferAndAnswer(new RTCSessionDescription({
           type: 'offer',
           sdp: message.sdp,

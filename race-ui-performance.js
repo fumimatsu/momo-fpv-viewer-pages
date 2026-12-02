@@ -331,10 +331,10 @@
     const next = anchor.next + (anchorPhase - anchor.progress);
     const span = (anchor.next - anchor.progress) * .25;
     const start = next - span;
-    if (predicted <= start) return { progress: predicted, approaching: false, holding: false };
-    if (predicted >= next + span) return { progress: next, approaching: false, holding: true };
+    if (predicted <= start) return { progress: predicted, velocityScale: 1, approaching: false, holding: false };
+    if (predicted >= next + span) return { progress: next, velocityScale: 0, approaching: false, holding: true };
     const t = clamp((predicted - start) / (2 * span), 0, 1);
-    return { progress: Math.min(next, start + span * t * (2 - t)), approaching: true, holding: false };
+    return { progress: Math.min(next, start + span * t * (2 - t)), velocityScale: 1 - t, approaching: true, holding: false };
   }
 
   class RouteMotionTracker {
@@ -427,27 +427,18 @@
         const age = running && Number.isFinite(raceElapsedMs) ? Math.max(0, raceElapsedMs - anchor.raceMs) : 0;
         // Current RPM cannot reconstruct the observation's transport delay.
         const predicted = anchorPhase + (rpmBoot ? 0 : rate * Math.min(age, this.maximumPredictionMs));
-        // A fixed 360ms correction makes a large residual look like a teleport.
-        // Spread it over the distance / stable lap pace, with a 3s ceiling.
-        // Raw prediction and RPM calibration stay independent of this lag.
-        // Use the stable lap estimate here. A very short marker interval can
-        // inflate the newly learned RPM/rate; it must not accelerate its own
-        // correction and turn a large residual back into a fast jump.
-        const pace = Math.max(Number.isFinite(lapDurationMs) && lapDurationMs >= 3000
-          ? 1 / lapDurationMs : s?.rate || rate, 1 / 120000);
-        const correctionDurationMs = s && this.correctionMs > 0
-          ? Math.max(this.correctionMs, Math.min(3000, 1.5 * Math.abs(predicted - s.rendered) / pace))
-          : this.correctionMs;
         s = { runId, anchor: { ...anchor }, anchorPhase, at: nowMs, ageMs: age, rate, rateSource,
           rpmFilter: filter, velocity, rpmBoot, rpmReference, rpmFactor,
           rpmIntegral: 0, rpmDuration: 0, rpmComplete: liveRpm,
           running, needsObservation: age >= this.maximumPredictionMs,
           predicted, rendered: s?.rendered ?? predicted, renderAt: s?.renderAt ?? nowMs,
+          displayVelocity: s?.displayVelocity ?? 0,
+          // A new accepted observation can settle while paused (e.g. finish).
+          // An ordinary pause has no permission to keep advancing the display.
+          settling: !running && Boolean(s),
           // Display is a loop; align equivalent lap copies to avoid a nearly
           // full-circle correction after a skipped or inconsistent observation.
-          displayOffset: s ? Math.round(s.rendered - predicted) : 0,
-          correctionAt: s ? nowMs : null, correctionDurationMs,
-          correctionFrom: s?.rendered ?? predicted };
+          displayOffset: s ? Math.round(s.rendered - predicted) : 0 };
         this.cars.set(carId, s);
       }
       if (!s) return null;
@@ -455,17 +446,44 @@
       target.progress += s.displayOffset;
       const renderDt = Math.min(200, Math.max(0, nowMs - s.renderAt));
       s.renderAt = nowMs;
-      if (s.correctionAt !== null) {
-        const t = s.correctionDurationMs > 0 ? Math.min(1, (nowMs - s.correctionAt) / s.correctionDurationMs) : 1;
-        const blended = s.correctionFrom + (target.progress - s.correctionFrom) * (1 - (1 - t) ** 3);
-        const lapRate = Number.isFinite(lapDurationMs) && lapDurationMs >= 3000 ? 1 / lapDurationMs : s.rate;
-        // Even a very large or suspect accepted correction must not teleport.
-        // The blend aims for <=3s, but bounded display catch-up may take longer.
-        const step = renderDt * 2 * Math.max(lapRate, 1 / 120000);
-        s.rendered = s.correctionDurationMs > 0
-          ? s.rendered + clamp(blended - s.rendered, -step, step) : blended;
-        if (t >= 1 && Math.abs(s.rendered - target.progress) < 1e-9) s.correctionAt = null;
-      } else s.rendered = target.progress;
+      const pace = Math.max(Number.isFinite(lapDurationMs) && lapDurationMs >= 3000
+        ? 1 / lapDurationMs : s.rate, 1 / 120000);
+      const blocked = !sourceFresh || s.needsObservation || s.ageMs >= this.maximumPredictionMs;
+      if (running) s.settling = false;
+      if (blocked || (!running && !s.settling)) {
+        s.displayVelocity = 0;
+      } else if (this.correctionMs === 0) {
+        s.rendered = target.progress; s.displayVelocity = 0; s.settling = false;
+      } else {
+        const rawSpeed = !running ? 0 : s.rpmBoot
+          ? Math.min(1 / 3000, s.velocity.effectiveRpm
+            * (s.rpmFactor ?? (s.rpmReference ? s.rate / s.rpmReference : 0))) : s.rate;
+        const forward = rawSpeed * target.velocityScale;
+        const responseMs = this.correctionMs * (2 / 3);
+        const acceleration = pace / 200;
+        // Keep velocity across observations. Only the position residual changes
+        // the requested speed; no fresh position tween starts at each marker.
+        let desired = clamp(forward + (target.progress - s.rendered - forward * renderDt) / responseMs,
+          -2 * pace, 2 * pace);
+        const next = s.anchor.next + (s.anchorPhase - s.anchor.progress) + s.displayOffset;
+        if (s.rendered <= next) {
+          const distance = Math.max(0, next - s.rendered);
+          const brakingSpeed = Math.max(0, Math.sqrt((acceleration * renderDt) ** 2
+            + 2 * acceleration * distance) - acceleration * renderDt);
+          desired = Math.min(desired, brakingSpeed);
+        }
+        const velocity = s.displayVelocity + clamp(desired - s.displayVelocity,
+          -acceleration * renderDt, acceleration * renderDt);
+        const position = s.rendered + (s.displayVelocity + velocity) * .5 * renderDt;
+        if (s.rendered <= next && position >= next) {
+          s.rendered = next; s.displayVelocity = 0;
+        } else { s.rendered = position; s.displayVelocity = velocity; }
+        // Snap only a sub-pixel settled residual, never a newly received marker.
+        if (forward === 0 && Math.abs(s.rendered - target.progress) < 1e-6
+            && Math.abs(s.displayVelocity) < pace * .02) {
+          s.rendered = target.progress; s.displayVelocity = 0; s.settling = false;
+        }
+      }
       const state = !sourceFresh || s.needsObservation ? 'stale'
         : !running ? 'paused' : s.ageMs >= this.maximumPredictionMs ? 'awaiting-observation'
         : s.rpmBoot && s.velocity.source === 'telemetry-unknown' ? 'rpm-unavailable'
@@ -476,8 +494,8 @@
         state, rateSource: s.rateSource,
         speedSource: s.rpmBoot ? s.velocity.source : 'pace',
         rpmCalibrated: s.rpmFactor !== null, effectiveRpm: s.rpmBoot ? s.velocity.effectiveRpm : null,
-        ageMs: s.ageMs, correcting: s.correctionAt !== null,
-        correctionDurationMs: s.correctionDurationMs,
+        ageMs: s.ageMs, correcting: Math.abs(s.rendered - target.progress) > 1e-6,
+        displayVelocity: s.displayVelocity,
         markerConfirmed: true, routeConfirmed: s.anchor.key.startsWith('route:') };
     }
   }
